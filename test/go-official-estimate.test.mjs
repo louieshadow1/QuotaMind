@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { createGoOfficialEstimateReader } from '../lib/go-official-estimate.mjs';
 
@@ -18,11 +21,12 @@ function csv(rows) {
   });
 }
 
-function fixture(exportResponse) {
+function fixture(exportResponse, dataDir) {
   let time = Date.parse('2027-04-22T12:00:00Z');
   let catalogCalls = 0;
   const bearers = [];
   const reader = createGoOfficialEstimateReader({
+    dataDir,
     now: () => time,
     fetchImpl: async (url, options) => {
       assert.equal(options.redirect, 'error');
@@ -113,4 +117,74 @@ test('a reset or credential change while an export is pending discards old data'
   release(csv(['2027-04-21,opencode-go,alpha,5,fixture']));
   assert.equal((await original).status, 'pending');
   assert.equal(current.estimates.go.models[0].model, 'beta');
+});
+
+function tokenCsv(rows) {
+  return new Response([
+    'day,provider,model,cost_usd,user_id,input_tokens,output_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens',
+    ...rows
+  ].join('\n'), { headers: { 'Content-Type': 'text/csv; charset=utf-8' } });
+}
+
+test('one export per subscription supplies both the estimate and a separate archive across renewals and restart', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'quota-go-tokens-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const reader = fixture((bearer) => bearer === 'Bearer second-fixture' ? tokenCsv([
+    '2027-03-23,opencode-go,delta,5,fixture-user-id,100,20,4,1,0',
+    '2027-04-21,opencode-go,alpha,2,fixture-user-id,10,2,6,0,0',
+    '2027-04-22,opencode,alpha,1,fixture-user-id,999,0,0,0,0'
+  ]) : tokenCsv([
+    '2027-04-21,opencode-go,beta,3,fixture-user-id,7,2,1,0,0'
+  ]), dataDir);
+  const [second, first] = await Promise.all([reader.read(SECOND), reader.read(FIRST)]);
+  assert.equal(second.status, 'ok');
+  assert.equal(second.from, '2027-03-24');
+  assert.deepEqual(second.officialTokens, {
+    status: 'ok', totalTokens: 143, from: '2027-03-23', through: '2027-04-21', updatedAt: '2027-04-22T12:00:00.000Z',
+    detail: { totalTokens: 143, from: '2027-03-23', through: '2027-04-21', missingTokens: 0, models: [
+      { model: 'delta', input: 100, output: 20, cache: 5, total: 125 },
+      { model: 'alpha', input: 10, output: 2, cache: 6, total: 18 }
+    ] }
+  });
+  assert.equal(first.officialTokens.totalTokens, 10);
+  assert.deepEqual(first.officialTokens.detail.models, [{ model: 'beta', input: 7, output: 2, cache: 1, total: 10 }]);
+  assert.equal(reader.bearers.length, 2);
+
+  const restarted = fixture(() => tokenCsv([
+    '2027-04-21,opencode-go,alpha,4,fixture-user-id,12,3,6,0,0',
+    '2027-04-26,opencode-go,beta,2,fixture-user-id,1,2,3,0,1'
+  ]), dataDir);
+  restarted.advanceTo('2027-04-27T00:01:00Z');
+  const withoutCycle = await restarted.read({ ...SECOND, cycleEnd: undefined });
+  assert.equal(withoutCycle.status, 'pending');
+  assert.equal(withoutCycle.officialTokens.totalTokens, 153);
+  assert.equal(withoutCycle.officialTokens.from, '2027-03-23');
+  assert.equal(withoutCycle.officialTokens.through, '2027-04-26');
+  assert.deepEqual(withoutCycle.officialTokens.detail.models.map(({ model, total }) => [model, total]), [
+    ['delta', 125], ['alpha', 21], ['beta', 7]
+  ]);
+  assert.doesNotMatch(JSON.stringify([second, first, withoutCycle]), /fixture-user-id|second-fixture|first-fixture|cost_usd/);
+});
+
+test('transient errors mark a confirmed total stale; access refusal and key rebinding hide it', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'quota-go-tokens-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  let response = () => tokenCsv(['2027-04-21,opencode-go,alpha,5,fixture,10,2,0,0,0']);
+  const reader = fixture(() => response(), dataDir);
+  assert.equal((await reader.read(SECOND)).officialTokens.totalTokens, 12);
+  response = () => new Response('', { status: 503 });
+  reader.advanceTo('2027-04-22T12:06:00Z');
+  const stale = await reader.read(SECOND);
+  assert.equal(stale.officialTokens.status, 'stale');
+  assert.equal(stale.officialTokens.totalTokens, 12);
+  assert.deepEqual(stale.officialTokens.detail.models, [{ model: 'alpha', input: 10, output: 2, cache: 0, total: 12 }]);
+  response = () => new Response('', { status: 403 });
+  reader.advanceTo('2027-04-22T12:08:00Z');
+  assert.deepEqual((await reader.read(SECOND)).officialTokens, { status: 'denied' });
+  response = () => new Response('', { status: 503 });
+  reader.advanceTo('2027-04-22T12:10:00Z');
+  assert.deepEqual((await reader.read(SECOND)).officialTokens, { status: 'unavailable' });
+  response = () => tokenCsv(['2027-04-21,opencode-go,beta,1,fixture,2,0,0,0,0']);
+  const replacement = await reader.read({ ...SECOND, key: 'next-second-fixture' });
+  assert.equal(replacement.officialTokens.totalTokens, 2);
 });

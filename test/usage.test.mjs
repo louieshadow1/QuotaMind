@@ -173,6 +173,60 @@ test('DeepSeek：本机归档独立于平台登录态和 30 天估算', () => {
   assert.equal(ds2.spentCny, 410.39);
 });
 
+test('Codex 多账号：有明确归属的按日归档和快照按天取较大值，不按名字或跨账号补数', () => {
+  const usage = { tokens: { total: 0 }, providers: {}, costCny: 0 };
+  const report = (failed, lifetime = {}) => buildUsageReport({
+    codex: { tokens: { total: 777 }, records: 2 },
+    dsh: { deepseek: usage, opencodeGo: usage },
+    codexOfficial: { accounts: [], failed },
+    codexArchive: {
+      lifetime,
+      daily: { a: { daily: [
+        { date: '2024-01-03', tokens: 4 }, { date: '2024-01-03', tokens: 5 },
+        { date: '2024-01-05', tokens: 9 }, { date: '2024-02-31', tokens: 44 },
+        { date: '2024-01-08', tokens: -8 }, { date: '2024-01-09', tokens: 'oops' }
+      ] } },
+      days: {
+        '2024-01-02': { codexTokens: 160, codexByAccount: { a: 10, b: 50, removed: 100 } },
+        '2024-01-03': { codexByAccount: { a: 2 } },
+        '2024-01-05': { codexByAccount: { a: 11 } },
+        '2024-01-06': { codexTokens: 999 }
+      }
+    }
+  }).channels.find((c) => c.id === 'codex');
+  const failed = ['a', 'b', 'a', null, 'unknown'].map((accountId) => ({ name: '同名', accountId }));
+  const restored = report(failed);
+  assert.equal(restored.source, 'archive');
+  assert.deepEqual(restored.unavailableAccounts, ['同名'], '无匹配记录的账号提示未计入，不捏造用量');
+  assert.deepEqual(restored.accounts.map((x) => [x.id, x.lifetimeTokens]), [['a', 26], ['b', 50]]);
+  assert.deepEqual(restored.accounts[0].archive, { days: 3, firstDate: '2024-01-02', lastDate: '2024-01-05' });
+  assert.equal(restored.tokens.total, 76);
+  assert.equal(report(failed, { a: { lifetime: 0 } }).tokens.total, 50, '有效的累计 0 不被替换');
+  assert.equal(report(failed, { a: { lifetime: -2 } }).tokens.total, 76, '无效的累计快照不阻止按天补数');
+  assert.equal(report([{ accountId: null, name: '同名' }]).tokens.total, 777, '缺少账号 ID 时保留本机日志');
+  assert.equal(report([]).source, 'local');
+});
+
+test('Codex 按日快照：登录失效仍补回每日账号归属，同日不重复计入', async (t) => {
+  const home = await tempHome();
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const authPath = path.join(home, 'expired.json');
+  await fs.writeFile(authPath, JSON.stringify({ tokens: { account_id: 'archive' } }));
+  const date = '2024-04-16';
+  const snapshot = { name: '历史号', daily: [{ date, tokens: 110 }, { date, tokens: 105 }] };
+  const result = await collectDailyUsage({
+    home, days: 1, now: Date.parse(date + 'T03:00:00Z'),
+    codexAccounts: [{ name: '历史号', authPath }, { name: '重复号', authPath }],
+    codexDailySnapshots: { archive: snapshot }
+  });
+  assert.equal(result.totals.codexTokens, 110);
+  assert.deepEqual(result.series[0].codexByAccount, { archive: 110 });
+  assert.equal(result.codexAccounts.length, 1);
+  assert.equal(result.codexAccounts[0].name, '历史号');
+  assert.equal(result.codexStale.length, 1);
+  assert.deepEqual(result.codexDailySnapshots.archive, snapshot);
+});
+
 test('Codex 官方累计：按 account_id 去重并读取 lifetime_tokens', async (t) => {
   const home = await tempHome();
   t.after(() => fs.rm(home, { recursive: true, force: true }));

@@ -38,6 +38,16 @@
       <a href="#total"><i data-lucide="bar-chart-3" aria-hidden="true"></i>用量趋势</a>
       <a href="#manage"><i data-lucide="sliders-horizontal" aria-hidden="true"></i>管理</a>
     </nav>
+    <section id="go-glance" class="go-glance" aria-label="OpenCode Go 剩余额度" hidden>
+      <div class="go-glance-title">
+        <strong><span class="opencode-mark" aria-hidden="true"></span>OpenCode Go</strong>
+        <span>剩余额度</span>
+      </div>
+      <div class="go-glance-grid go-glance-labels" aria-hidden="true">
+        <span>订阅</span><span>5 小时</span><span>每周</span><span>每月</span>
+      </div>
+      <div id="go-glance-rows"></div>
+    </section>
     <div class="sidebar-local"><i data-lucide="shield-check" aria-hidden="true"></i>本机运行</div>
   </aside>
   <header class="topbar">
@@ -126,9 +136,11 @@
         <h2><i data-lucide="bar-chart-3"></i>每日总用量</h2>
         <div class="daily-tools">
           <select id="total-range" class="select-quiet" aria-label="总用量时间范围">
+            <option value="7">近 7 天</option>
+            <option value="month">本月</option>
             <option value="30" selected>近 30 天</option>
             <option value="90">近 90 天</option>
-            <option value="all">全部</option>
+            <option value="all">全部归档</option>
           </select>
           <div class="seg seg-quiet" id="total-mode" role="tablist" aria-label="总用量视图">
             <button type="button" data-tmode="bar" class="active" role="tab" aria-selected="true">每天</button>
@@ -139,10 +151,11 @@
       <div class="total-card">
         <div class="total-head">
           <div class="total-stat">
-            <span class="total-label">所选时段合计</span>
+            <span class="total-label">所选时段 · 归档合计</span>
             <span id="total-value" class="total-value">—</span>
             <span id="total-range-label" class="total-sub"></span>
           </div>
+          <div id="period-stats" class="period-stats"></div>
           <div id="total-legend" class="total-legend"></div>
         </div>
         <div id="total-chart" class="total-chart"></div>
@@ -150,9 +163,15 @@
       <section id="usage-share" class="usage-share" aria-labelledby="usage-share-heading">
         <div class="usage-head">
           <h2 id="usage-share-heading"><i data-lucide="chart-pie" aria-hidden="true"></i>用量占比</h2>
-          <span class="usage-updated">按来源 · 全部已记录用量</span>
+          <div class="daily-tools share-tools">
+            <div id="share-scope" class="seg seg-quiet" role="group" aria-label="用量占比统计范围">
+              <button type="button" data-scope="period" class="active" aria-pressed="true">所选时段</button>
+              <button type="button" data-scope="lifetime" aria-pressed="false">总览累计</button>
+            </div>
+          </div>
         </div>
         <div class="usage-share-card">
+          <p id="share-caption" class="share-caption"></p>
           <div id="usage-share-content" class="usage-share-content" hidden>
             <div class="usage-share-plot" aria-hidden="true">
               <div id="usage-share-chart"></div>
@@ -160,26 +179,26 @@
             </div>
             <ul id="usage-share-list" class="usage-share-list" aria-label="各来源用量和占比"></ul>
           </div>
-          <p id="usage-share-empty" class="usage-share-empty" role="status">正在读取用量…</p>
+          <p id="usage-share-empty" class="usage-share-empty" role="status" aria-live="polite">正在读取用量…</p>
         </div>
       </section>
     </section>
 
     <section id="manage" data-dashboard-view hidden>
       <nav id="management-nav" class="management-nav" aria-label="管理导航">
-        <a href="#quota" aria-current="page">账户额度</a>
-        <a href="#sources">来源设置</a>
-        <a href="#import-panel">历史导入</a>
-        <a href="#appearance">外观配色</a>
-        <a href="#help">使用说明</a>
+        <a href="#quota" aria-current="page"><i data-lucide="wallet-cards" aria-hidden="true"></i>账户额度</a>
+        <a href="#sources"><i data-lucide="sliders-horizontal" aria-hidden="true"></i>来源设置</a>
+        <a href="#import-panel"><i data-lucide="history" aria-hidden="true"></i>历史导入</a>
+        <a href="#appearance"><i data-lucide="palette" aria-hidden="true"></i>外观配色</a>
+        <a href="#help"><i data-lucide="book-open" aria-hidden="true"></i>使用说明</a>
       </nav>
       <section id="quota" class="quota-section" aria-label="账户额度" data-management-view>
         <section id="accounts" class="accounts" aria-labelledby="accounts-title" hidden>
           <div class="usage-head">
-            <h2><i data-lucide="users-round"></i><span id="accounts-title">多号同登</span></h2>
+            <h2><i data-lucide="users-round"></i><span id="accounts-title">Codex 多号同登</span></h2>
             <span id="accounts-meta" class="usage-updated"></span>
           </div>
-          <p class="accounts-hint">同一个面板里同时登录多个 Codex 账号时，这里按账号列出计划、各窗口已用比例与重置倒计时；每日用量归属仍按「每日用量」里的账号热力图拆分。</p>
+          <p class="accounts-hint">按账号查看套餐、已用比例和重置时间。每日用量归属见「每日用量」中的账号热力图。</p>
           <div id="accounts-summary" class="accounts-summary"></div>
           <div id="accounts-list" class="accounts-list"></div>
         </section>
@@ -276,7 +295,7 @@
         </details>
 
         <details id="go-panel" class="panel">
-          <summary><i data-lucide="key-round"></i>OpenCode Go 订阅</summary>
+          <summary><span class="opencode-mark" aria-hidden="true"></span>OpenCode Go 订阅</summary>
           <div id="go-list" class="account-list">加载中…</div>
           <form id="go-form" autocomplete="off">
             <div class="grid2">
@@ -299,7 +318,7 @@
               <button class="btn primary" type="submit">添加订阅</button>
               <span id="go-result" class="form-result"></span>
             </div>
-            <p class="hint">每条订阅使用自己的 Go API Key 和 DSH 路由 ID。请填写对应的路由名。面板按路由拆出各订阅的 Token，顶部 OpenCode Go 统计为所有订阅之和。</p>
+            <p class="hint">每条订阅使用自己的 Go API Key 和 DSH 路由 ID。路由 ID 请照抄 DSH 中的 provider 名称，否则本机 Token 会归到「其它路由」。请填写以 <code>oc_sk_</code> 开头的密钥，勿填模型名或路由名。</p>
           </form>
         </details>
 
@@ -489,9 +508,9 @@
         <section class="help-section" aria-labelledby="help-view-title">
           <h2 id="help-view-title">查看用量与额度</h2>
           <ul class="help">
-            <li>在<a class="inline-link" href="#usage">总览</a>查看各来源的累计 Token 用量和热力图。用「筛选」选择要显示的渠道。</li>
-            <li>在<a class="inline-link" href="#total">用量趋势</a>查看每天或累计的总用量。下方「用量占比」环形图按来源汇总全部已记录的 Token。</li>
-            <li>在<a class="inline-link" href="#quota">账户额度</a>查看各账号的已用比例、余额或重置时间。Codex 会显示识别到的套餐（如 ChatGPT Pro），额度窗口以卡片为准。右上角可手动刷新或开启自动刷新。</li>
+            <li>在<a class="inline-link" href="#usage">总览</a>查看累计 Token、近期用量和热力图。今日、近 7 天和本月按每日归档汇总，按 UTC+8 划分日期，含本机估算。点小柱状图查看近 30 天趋势。</li>
+            <li>在<a class="inline-link" href="#total">用量趋势</a>按时段查看总量和各来源占比。日均按所选自然日计算，包含未记录的日期。超过 120 天时按周绘制，峰值仍按单日计算。「全部归档」汇总每日记录。「总览累计」沿用各渠道累计值，两者可能因记录覆盖范围和估算方式不同而有差异。</li>
+            <li>在<a class="inline-link" href="#quota">账户额度</a>查看各账号的已用比例、余额或重置时间。Codex 会显示识别到的套餐（如 ChatGPT Pro），额度窗口以卡片为准。侧栏显示 OpenCode Go 各窗口的剩余比例，点订阅名可跳转到对应卡片。右上角可手动刷新或开启自动刷新。</li>
             <li><a class="inline-link" href="/widget.html" target="_blank" rel="noopener">打开额度小窗</a>，可放在独立浏览器窗口里，随时查看常用额度。</li>
           </ul>
         </section>
@@ -500,6 +519,7 @@
           <ul class="help">
             <li><a class="inline-link" href="#codex-panel">Codex 账户</a>默认读取本机 Codex 的登录状态。要同时查看多个账号，可用设备码登录新增账号，或添加其它登录文件。</li>
             <li><a class="inline-link" href="#go-panel">OpenCode Go 订阅</a>可逐条添加，每条使用自己的 Go API Key 和 DSH 路由 ID。账户额度卡显示 5 小时、每周和每月的额度。</li>
+            <li>每张订阅额度卡的「官网累计 Token（跨设备）」按各自工作区同步官网记录，首次最多回溯 90 天。展开卡片下方的「官网模型 Token 明细」，可查看各模型的输入、输出、缓存 Token 和占比。面板服务运行时会继续归档。</li>
             <li>有官网用量明细时，每条 Go 订阅按自己的续订账期显示预计扣减最多的三个模型。百分比以该订阅<strong>本期月总额度</strong>为分母，卡片标为「估算」。同步成功时显示「官网自动更新」，也可从对应订阅卡导入该工作区的官网用量 CSV。</li>
             <li><a class="inline-link" href="#deepseek-platform-panel">DeepSeek 平台登录态</a>保存后可查看官方余额、累计消费和近期用量。</li>
             <li><a class="inline-link" href="#add-panel">添加中转站</a>时选择站点类型并填写地址和令牌。New API 默认按 1 USD = 500000 quota 换算，可按站点调整。</li>
@@ -538,7 +558,7 @@
           <p class="ob-lead">可选一个来源，点「开始使用」后会打开「管理 → 来源设置」中的对应项目。</p>
           <div class="ob-source-grid" aria-label="选择要配置的平台">
             <button type="button" class="ob-source" data-ob-panel="codex-panel" aria-pressed="false"><span class="ob-source-icon codex">C</span><span><b>Codex</b><small>查看套餐和账号额度</small></span><span class="ob-source-arrow">↗</span></button>
-            <button type="button" class="ob-source" data-ob-panel="go-panel" aria-pressed="false"><span class="ob-source-icon go">G</span><span><b>OpenCode Go</b><small>按订阅查看额度和模型用量</small></span><span class="ob-source-arrow">↗</span></button>
+            <button type="button" class="ob-source" data-ob-panel="go-panel" aria-pressed="false"><span class="ob-source-icon go"><span class="opencode-mark" aria-hidden="true"></span></span><span><b>OpenCode Go</b><small>按订阅查看额度和模型用量</small></span><span class="ob-source-arrow">↗</span></button>
             <button type="button" class="ob-source" data-ob-panel="deepseek-platform-panel" aria-pressed="false"><span class="ob-source-icon ds">D</span><span><b>DeepSeek</b><small>查看官方余额和用量</small></span><span class="ob-source-arrow">↗</span></button>
             <button type="button" class="ob-source" data-ob-panel="add-panel" aria-pressed="false"><span class="ob-source-icon relay">＋</span><span><b>中转站</b><small>添加站点与令牌</small></span><span class="ob-source-arrow">↗</span></button>
           </div>

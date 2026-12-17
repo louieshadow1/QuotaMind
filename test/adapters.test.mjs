@@ -248,14 +248,72 @@ test('Codex: 403 只保留可读状态，不返回上游错误正文', async () 
 
 test('OpenCode Go：网络异常或意外正文仅返回固定提示', async () => {
   const key = 'opencode-private-fixture';
+  const calls = [];
   await assert.rejects(
-    () => fetchOpencodeGoUsage({ key, fetchImpl: async () => { throw new Error(`代理错误 ${key}`); } }),
-    (err) => err instanceof HttpError &&
-      err.message === '网络请求失败，请检查连接或代理设置' && err.body === ''
+    () =>
+      fetchOpencodeGoUsage({
+        key,
+        fetchImpl: async () => {
+          calls.push(1);
+          throw new Error(`代理错误 ${key}`);
+        }
+      }),
+    (err) =>
+      err instanceof HttpError &&
+      err.status === 0 &&
+      // 文案要能诊断：带错误码/耗时/代理信息，且不得回显上游正文或 Key
+      /^网络请求失败（/.test(err.message) &&
+      err.message.includes('请检查连接或代理设置') &&
+      !err.message.includes(key) &&
+      !err.message.includes('代理错误') &&
+      err.body === ''
   );
+  // GET 遇到网络层错误会重试一次（共 2 次尝试），用于扛住代理瞬时抖动
+  assert.equal(calls.length, 2);
   await assert.rejects(
     () => fetchOpencodeGoUsage({ key, fetchImpl: async () => mockResponse(200, `正文 ${key}`) }),
     (err) => err instanceof HttpError && err.message === '上游返回的不是 JSON' && err.body === ''
+  );
+});
+
+test('httpJson：超时文案带错误码与耗时，且不泄露代理凭据', async () => {
+  const { httpJson, describeNetworkError } = await import('../lib/adapters.mjs');
+  const timeoutErr = new Error('The operation was aborted due to timeout');
+  timeoutErr.name = 'TimeoutError';
+  const info = describeNetworkError(timeoutErr, Date.now() - 12000);
+  assert.equal(info.timedOut, true);
+  assert.match(info.message, /^上游请求超时（/);
+  assert.match(info.message, /12\.0s/);
+
+  const resetErr = new Error('socket hang up');
+  resetErr.cause = { code: 'ECONNRESET' };
+  const info2 = describeNetworkError(resetErr, Date.now() - 500);
+  assert.equal(info2.timedOut, false);
+  assert.match(info2.message, /ECONNRESET/);
+
+  const prevProxy = process.env.HTTPS_PROXY;
+  process.env.HTTPS_PROXY = 'http://user:secret@127.0.0.1:7890';
+  try {
+    const info3 = describeNetworkError(resetErr, Date.now());
+    assert.match(info3.message, /已配置代理/);
+    assert.doesNotMatch(info3.message, /127\.0\.0\.1|7890|secret/);
+    process.env.HTTPS_PROXY = 'http://example.invalid:bad-port?token=PRIVATE_FIXTURE';
+    const unknown = describeNetworkError({ code: 'PRIVATE_FIXTURE', message: 'PRIVATE_FIXTURE' }, Date.now());
+    assert.equal(unknown.code, '');
+    assert.doesNotMatch(unknown.message, /PRIVATE_FIXTURE|example\.invalid/);
+  } finally {
+    if (prevProxy === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = prevProxy;
+  }
+
+  await assert.rejects(
+    () =>
+      httpJson('https://relay.example.com/x', {
+        fetchImpl: async () => {
+          throw resetErr;
+        }
+      }),
+    (err) => err instanceof HttpError && err.status === 0 && /ECONNRESET/.test(err.message)
   );
 });
 
@@ -315,7 +373,7 @@ test('OpenCode Go：三窗口、rate-limited 钉 100%、0% 丢弃占位 reset', 
   const iso = new Date(Date.now() + 3600 * 1000).toISOString();
   const fetchImpl = async (url, options) => {
     assert.equal(url, 'https://opencode.ai/zen/go/v1/usage');
-    assert.equal(options.headers.Authorization, 'Bearer ' + ('oc_sk_' + 'B'.repeat(20)));
+    assert.equal(options.headers.Authorization, 'Bearer ' + ('oc_sk_' + 'A'.repeat(16)));
     return mockResponse(200, {
       usage: {
         rolling: { status: 'fixture-private-status', percent: 42, resetsAt: iso },
@@ -324,7 +382,7 @@ test('OpenCode Go：三窗口、rate-limited 钉 100%、0% 丢弃占位 reset', 
       }
     });
   };
-  const provider = await fetchOpencodeGoUsage({ key: ('oc_sk_' + 'B'.repeat(20)), fetchImpl });
+  const provider = await fetchOpencodeGoUsage({ key: ('oc_sk_' + 'A'.repeat(16)), fetchImpl });
   assert.equal(provider.windows.length, 3);
   assert.equal(provider.windows[0].usedPercent, 42);
   assert.equal(provider.windows[0].status, 'ok');
@@ -340,8 +398,8 @@ test('OpenCode Go：无 Key 抛 UnconfiguredError', async () => {
 });
 
 test('OpenCode Go Key：从环境变量解析', async () => {
-  const resolved = await resolveOpencodeGoKey({ env: { OPENCODE_GO_API_KEY: ('oc_sk_' + 'A'.repeat(20)) } });
-  assert.equal(resolved.key, ('oc_sk_' + 'A'.repeat(20)));
+  const resolved = await resolveOpencodeGoKey({ env: { OPENCODE_GO_API_KEY: ('oc_sk_' + 'B'.repeat(16)) } });
+  assert.equal(resolved.key, ('oc_sk_' + 'B'.repeat(16)));
   assert.equal(resolved.source, 'env');
 });
 

@@ -5,6 +5,8 @@
 - `server.mjs`：路由、请求校验、缓存、后台归档及静态文件服务。
 - `lib/adapters.mjs`：各平台的只读额度查询及解析。
 - `lib/config.mjs`：本机配置、令牌及安全写入。
+- `lib/opencode-key.mjs` 校验订阅密钥格式。`lib/proxy.mjs` 处理代理选择和直连列表。
+- `lib/go-official-estimate.mjs` 复用每条订阅的工作区导出，按续订账期估算月额度构成。`lib/go-official-tokens.mjs` 另按 UTC 日期合并模型 Token，保留滚动导出范围外的既有记录。
 - `lib/codex.mjs`、`lib/usage.mjs`、`lib/daily-history.mjs`：账户识别、日志统计、历史合并和导入。
 - `public/`：原生 HTML、CSS、JavaScript 和本地第三方前端资源。
 - `data/`：运行时生成的配置、凭据和历史，不属于发布源码。

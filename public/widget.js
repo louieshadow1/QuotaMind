@@ -422,6 +422,7 @@ function remainCard(provider) {
   if (rows.childNodes.length) card.append(rows);
 
   const chips = el('div', 'w-chips');
+  if (provider.status === 'unsubscribed') chips.append(el('span', 'w-chip', '本月未订阅'));
   const planChipLabel = planLabelOf(provider);
   if (planChipLabel) {
     const chip = el('span', 'w-chip');

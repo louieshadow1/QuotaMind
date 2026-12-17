@@ -86,11 +86,13 @@ test('import diagnostics identify the failing input line without returning its c
 
 test('normalizing subscription IDs never shares keys across distinct subscriptions', async (t) => {
   const app = await fixture(t);
+  const first = 'oc_sk_' + 'A'.repeat(20);
+  const second = 'oc_sk_' + 'B'.repeat(20);
   const add = (id, key) => requestJson(app.url + '/api/opencode-go/subscriptions', 'POST', { id, name: id, key });
-  assert.equal((await add('Example-Go', 'first-fixture-key')).status, 201);
-  assert.equal((await add('example-go', 'second-fixture-key')).status, 201);
+  assert.equal((await add('Example-Go', first)).status, 201);
+  assert.equal((await add('example-go', second)).status, 201);
   const items = (await app.store.load()).providers.opencodeGo.subscriptions;
   assert.notEqual(items[0].keyRef, items[1].keyRef);
-  assert.equal(await app.store.getSecret(items[0].keyRef), 'first-fixture-key');
-  assert.equal(await app.store.getSecret(items[1].keyRef), 'second-fixture-key');
+  assert.equal(await app.store.getSecret(items[0].keyRef), first);
+  assert.equal(await app.store.getSecret(items[1].keyRef), second);
 });

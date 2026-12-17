@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 import { promises as fs, readFileSync, openSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
@@ -7,6 +8,15 @@ import { fileURLToPath } from 'node:url';
 import { createStore, expandHome, ConfigWriteError } from './lib/config.mjs';
 import { createGoOfficialEstimateReader } from './lib/go-official-estimate.mjs';
 import { opencodeModelUsageForSubscriptions } from './lib/opencode-model-service.mjs';
+import { describeOpencodeGoKeyProblem, isOpencodeGoKey } from './lib/opencode-key.mjs';
+import {
+  parseWinInetProxy,
+  pickProxyAddress,
+  maskProxyUrl,
+  normalizeBypassList,
+  DEFAULT_PROXY_BYPASS,
+  decideProxyPlan
+} from './lib/proxy.mjs';
 import {
   HttpError,
   UnconfiguredError,
@@ -31,10 +41,12 @@ import {
   mergeSeriesIntoHistory,
   historyRange,
   buildSeriesFromHistory,
+  usageDay,
   parseImportData,
   IMPORT_CHANNELS,
   readHistory,
   writeHistory,
+  writeHistoryFile,
   importDays,
   historyFilePath,
   withHistoryLock as withHistoryFileLock
@@ -63,8 +75,8 @@ function readProxySetting() {
   return 'auto';
 }
 
-/** 环境变量优先，其次读 Windows 系统代理（HKCU Internet Settings）。 */
-function detectSystemProxy() {
+/** 环境变量优先，其次读 Windows 系统代理（HKCU Internet Settings：开关 + 地址）。 */
+function readWinInetProxy() {
   const fromEnv =
     process.env.HTTPS_PROXY ||
     process.env.https_proxy ||
@@ -72,28 +84,94 @@ function detectSystemProxy() {
     process.env.http_proxy ||
     process.env.ALL_PROXY ||
     process.env.all_proxy;
-  if (fromEnv) return fromEnv;
-  if (process.platform !== 'win32') return null;
+  const envRaw = { enable: null, server: fromEnv || null };
+  if (process.platform !== 'win32') return envRaw;
   try {
     const out = execFileSync(
       'reg',
-      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'],
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
       { encoding: 'utf8', timeout: 4000 }
     );
-    const line = out.split(/\r?\n/).find((item) => /ProxyServer\s+REG_SZ/.test(item));
-    if (!line) return null;
-    const raw = line.split('REG_SZ')[1].trim();
-    const fromRaw = raw.split(';')[0];
-    const httpsPart = raw
-      .split(';')
-      .map((item) => item.trim())
-      .find((item) => item.startsWith('https='));
-    const value = httpsPart ? httpsPart.slice('https='.length) : fromRaw;
-    if (!value) return null;
-    return /^https?:\/\//i.test(value) ? value : `http://${value}`;
+    const parsed = parseWinInetProxy(out);
+    return { enable: parsed.enable, server: fromEnv || parsed.server };
   } catch {
-    return null;
+    return envRaw;
   }
+}
+
+/** 读 config 里的代理旁路列表（走代理但需要直连的域名后缀）。 */
+function readProxyBypass() {
+  const dataDir = process.env.QUOTA_BOARD_DATA
+    ? path.resolve(process.env.QUOTA_BOARD_DATA)
+    : path.resolve('data');
+  try {
+    const config = JSON.parse(readFileSync(path.join(dataDir, 'config.json'), 'utf8'));
+    if (config && config.proxyBypass !== undefined) return normalizeBypassList(config.proxyBypass);
+  } catch {
+    /* 首次启动还没有配置文件 */
+  }
+  return DEFAULT_PROXY_BYPASS;
+}
+
+/** 判断代理端口是否能连上（代理软件是否在跑），不看系统代理开关。 */
+function tcpReachable(proxyUrl, timeoutMs = 600) {
+  const masked = maskProxyUrl(proxyUrl);
+  const idx = masked.lastIndexOf(':');
+  if (idx <= 0) return Promise.resolve(false);
+  const host = masked.slice(0, idx).replace(/^\[|\]$/g, '');
+  const port = Number(masked.slice(idx + 1));
+  if (!Number.isFinite(port) || port <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port, timeout: timeoutMs });
+    const done = (ok) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+/** 直连是否可达（系统代理关闭但代理软件在跑时，用来判断要不要绕道代理）。 */
+async function directReachable(url, timeoutMs = 2500) {
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { 'User-Agent': 'quota-board/1.0' },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    res.body?.cancel?.().catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 决定是否用代理，以及哪些域名要直连。
+ *
+ * Windows 系统代理由「开关」和「地址」两部分组成。用户关掉开关后代理软件往往仍在监听端口，
+ * 此时 opencode.ai 经代理会被重置（ECONNRESET / 超时），而 chatgpt.com 又必须走代理才能连上。
+ * 因此：开关关闭时不盲从地址，先探直连；再用 NO_PROXY 把直连更稳的域名排除在代理之外。
+ * 返回 { proxy, noProxy } 或 null（直连）。
+ */
+async function decideProxy(setting, { probeDirect = directReachable, probePort = tcpReachable } = {}) {
+  const winInet = readWinInetProxy();
+  // 用 pickProxyAddress 而不是 resolveWinInetProxy：即使系统代理开关是关的，
+  // 也要探到「代理端口在不在跑」，才能判断 chatgpt 直连不通时能否借道代理。
+  const candidate = pickProxyAddress(winInet.server);
+  const plan = decideProxyPlan({
+    setting,
+    winInet,
+    bypass: readProxyBypass(),
+    // 只有需要判断「代理端口是否在跑」时才真的去连（显式地址/开关打开时不必探测）
+    proxyPortReachable: candidate && winInet.enable !== 1 ? await probePort(candidate) : Boolean(candidate),
+    directReachableOk: candidate && winInet.enable !== 1 ? await probeDirect('https://chatgpt.com/') : false
+  });
+  if (plan.action === 'direct') return null;
+  return { proxy: plan.proxy, noProxy: plan.noProxy };
 }
 
 /** 启动参数里的端口（--port / PORT），用于等待重启出来的子进程就绪。 */
@@ -138,7 +216,10 @@ async function ensureProxy() {
   if (process.env.NODE_USE_ENV_PROXY === '1' || process.execArgv.includes('--use-env-proxy')) return false;
   const setting = readProxySetting();
   if (setting === '') return false;
-  const proxy = setting && setting !== 'auto' ? setting : detectSystemProxy();
+  const decision = await decideProxy(setting);
+  if (!decision) return false;
+  const proxy = decision.proxy;
+  const noProxy = decision.noProxy;
   if (!proxy) return false;
   if (process.env.QUOTA_BOARD_PROXY_REEXEC === '1') {
     // 已经重启过一次仍未生效：不再循环，只提示。
@@ -165,7 +246,7 @@ async function ensureProxy() {
         NODE_USE_ENV_PROXY: '1',
         HTTP_PROXY: process.env.HTTP_PROXY || proxy,
         HTTPS_PROXY: process.env.HTTPS_PROXY || proxy,
-        NO_PROXY: process.env.NO_PROXY || '127.0.0.1,localhost,::1',
+        NO_PROXY: process.env.NO_PROXY || noProxy,
         QUOTA_BOARD_PROXY_REEXEC: '1'
       }
     });
@@ -176,11 +257,11 @@ async function ensureProxy() {
       childExited = true;
     });
     child.unref();
-  } catch (err) {
-    console.warn('[quota-board] 代理自启动失败：' + (err && err.message ? err.message : err));
+  } catch {
+    console.warn('[quota-board] 代理自启动失败，请检查启动权限和代理设置。');
     return false;
   }
-  console.log('[quota-board] 检测到系统代理，正在启用代理后重新启动…');
+  console.log('[quota-board] 已配置代理，正在重启接管端口…');
   const ready = await waitForPort(proxyTargetPort(), 8000);
   if (ready && !spawnError) return true;
   try {
@@ -190,7 +271,7 @@ async function ensureProxy() {
   }
   console.warn(
     '[quota-board] 代理子进程没有就绪（' +
-      (spawnError && spawnError.message ? spawnError.message : childExited ? '子进程退出' : '端口超时') +
+      (spawnError ? '无法启动' : childExited ? '子进程退出' : '端口超时') +
       '），本次按无代理启动'
   );
   return false;
@@ -470,79 +551,61 @@ function publicHistoryWarning(warning) {
   if (!warning) return null;
   return { code: warning.code, message: warning.message };
 }
-async function mergeCodexLifetime(store, config, data) {
-  const codex = (data.channels || []).find((channel) => channel.id === 'codex');
-  if (!codex) return data;
-  const file = path.join(store.dataDir, 'codex-lifetime.json');
-  let cache = {};
+// 仅缓存本轮真实返回的官方累计。按日归档的合计不写入累计快照，也不延长旧快照的时间。
+async function readCodexLifetime(store) {
   try {
-    cache = JSON.parse(await fs.readFile(file, 'utf8'));
+    const raw = await fs.readFile(path.join(store.dataDir, 'codex-lifetime.json'), 'utf8');
+    const cache = JSON.parse(raw);
+    return cache && typeof cache === 'object' && !Array.isArray(cache) ? cache : null;
+  } catch (error) {
+    // 文件还没有创建可以新建。读取失败或 JSON 损坏时保留原件，避免以单个在线账号覆盖。
+    return error.code === 'ENOENT' ? {} : null;
+  }
+}
+
+async function saveCodexLifetime(store, cache, data) {
+  const codex = data.channels.find((channel) => channel.id === 'codex');
+  const fresh = codex.accounts.filter((entry) => entry.id && !entry.cached);
+  if (!fresh.length) return;
+  if (!cache) {
+    codex.warning = '累计快照读取失败，已保留原文件。';
+    return;
+  }
+  const updatedAt = new Date().toISOString();
+  for (const entry of fresh) {
+    cache[entry.id] = {
+      name: entry.name, displayName: entry.displayName,
+      lifetime: entry.lifetimeTokens, peak: entry.peakDailyTokens, updatedAt
+    };
+  }
+  try {
+    await writeHistoryFile(path.join(store.dataDir, 'codex-lifetime.json'), cache);
   } catch {
-    cache = {};
+    codex.warning = '本次累计快照保存失败，仍显示已查询的用量。';
   }
-  let dirty = false;
-  const accounts = codexAccountsForUsage(config);
-  codex.accounts = Array.isArray(codex.accounts) ? codex.accounts : [];
-  for (const account of accounts) {
-    const accountId = await readCodexAccountId(account.authPath);
-    if (!accountId) continue;
-    const fetched = codex.accounts.find((entry) => entry.id === accountId);
-    if (fetched) {
-      cache[accountId] = {
-        name: fetched.name,
-        displayName: fetched.displayName,
-        lifetime: fetched.lifetimeTokens,
-        peak: fetched.peakDailyTokens,
-        updatedAt: new Date().toISOString()
-      };
-      dirty = true;
-    } else if (cache[accountId]) {
-      codex.accounts.push({
-        id: accountId,
-        name: account.name,
-        displayName: cache[accountId].displayName,
-        lifetimeTokens: cache[accountId].lifetime,
-        peakDailyTokens: cache[accountId].peak,
-        cached: true,
-        fetchedAt: cache[accountId].updatedAt
-      });
-    }
-  }
-  // 合计 = 所有账号累计之和（含只能取到历史快照的账号）；快照只做标注，不剔除
-  const liveAccounts = codex.accounts.filter((entry) => !entry.cached);
-  const staleAccounts = codex.accounts.filter((entry) => entry.cached);
-  codex.tokens.total = codex.accounts.reduce((sum, entry) => sum + Number(entry.lifetimeTokens || 0), 0);
-  codex.liveAccounts = liveAccounts.length;
-  codex.staleAccounts = staleAccounts.length;
-  codex.staleTokens = staleAccounts.reduce((sum, entry) => sum + Number(entry.lifetimeTokens || 0), 0);
-  if (staleAccounts.length) {
-    codex.note =
-      '官方账户累计；其中 ' +
-      staleAccounts.length +
-      ' 个账号取的是最后一次成功同步的快照（' +
-      (codex.staleTokens / 1e8).toFixed(2) +
-      ' 亿 token）';
-  }
-  data.totalTokens = data.channels.reduce((sum, channel) => sum + Number(channel.tokens.total || 0), 0);
-  if (dirty) await fs.writeFile(file, `${JSON.stringify(cache, null, 2)}\n`, 'utf8');
-  return data;
 }
 
 async function refreshUsageReport(store, cache) {
   const config = await store.load();
   const codexAccounts = codexAccountsForUsage(config);
   const deepseekOfficial = await getDeepseekPlatformData(store, config);
-  const deepseekArchive = await syncDeepseekArchive(store, deepseekOfficial?.daily);
+  const [{ deepseekArchive, days }, lifetime, daily] = await Promise.all([
+    syncUsageArchive(store, deepseekOfficial?.daily),
+    readCodexLifetime(store),
+    readCodexDailySnapshots(store)
+  ]);
   const data = await collectUsage({
     codexAccounts,
+    codexArchive: { lifetime, daily, days },
     deepseekOfficial,
     deepseekArchive,
     opencodeSubscriptions: (config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || []
   });
-  await mergeCodexLifetime(store, config, data);
+  await saveCodexLifetime(store, lifetime, data);
   // 写失败时展示已经落盘的累计，但下一次普通刷新应立即重试。
-  cache.data = deepseekArchive.warning ? null : data;
-  cache.expiresAt = deepseekArchive.warning ? 0 : Date.now() + 120 * 1000;
+  const retry = deepseekArchive.warning || data.channels.some((channel) => channel.warning);
+  cache.data = retry ? null : data;
+  cache.expiresAt = retry ? 0 : Date.now() + 120 * 1000;
   // P2：与 /api/quota、/api/daily 一致，显式返回 cached 标记。
   return { ...data, cached: false };
 }
@@ -628,12 +691,9 @@ async function readCodexDailySnapshots(store) {
 
 async function writeCodexDailySnapshots(store, accounts) {
   try {
-    await fs.mkdir(store.dataDir, { recursive: true });
-    await fs.writeFile(
-      path.join(store.dataDir, 'codex-daily.json'),
-      `${JSON.stringify({ updatedAt: new Date().toISOString(), accounts }, null, 2)}\n`,
-      'utf8'
-    );
+    await writeHistoryFile(path.join(store.dataDir, 'codex-daily.json'), {
+      updatedAt: new Date().toISOString(), accounts
+    });
   } catch {
     /* 写快照失败不影响本次返回 */
   }
@@ -660,22 +720,24 @@ function summarizeDeepseekArchive(history) {
 }
 
 // 顶部接口也存入刚获得的逐日数据，首次启动无需等待热力图或定时任务。
-async function syncDeepseekArchive(store, daily = []) {
+async function syncUsageArchive(store, daily = []) {
   return lockDailyHistory(store, async () => {
     const { history } = await readHistory(store);
+    // 同一份归档供 Codex 精确按账号补数和 DeepSeek 滚动窗口累计共用。
+    const days = history.days;
     const previous = summarizeDeepseekArchive(history);
     const rows = daily.map(({ date, tokens, costCny }) => ({
       date, deepseekTokens: tokens, deepseekCostCny: costCny
     }));
     const change = mergeSeriesIntoHistory(history, rows);
-    if (!change.addedDays && !change.updatedDays) return previous;
+    if (!change.addedDays && !change.updatedDays) return { deepseekArchive: previous, days };
     try {
       await writeHistory(store, history);
     } catch {
-      return { ...previous, warning: '本次 DeepSeek 用量未能写入存档，仍显示已保存的累计。' };
+      return { days, deepseekArchive: { ...previous, warning: '本次 DeepSeek 用量未能写入存档，仍显示已保存的累计。' } };
     }
     invalidateDailyCache(store);
-    return summarizeDeepseekArchive(history);
+    return { deepseekArchive: summarizeDeepseekArchive(history), days };
   });
 }
 
@@ -1169,12 +1231,17 @@ function normalizeRelayInput(input, config) {
   };
 }
 
-async function describeJob(cache, { key, meta, run }) {
+async function describeJob(cache, { key, meta, run, confirmedInactiveMonth }) {
   try {
     const provider = await run();
     cache.lastGood.set(key, provider);
     return provider;
   } catch (err) {
+    const checkedAt = new Date();
+    if (err instanceof HttpError && err.status === 403 && confirmedInactiveMonth === usageDay(checkedAt.getTime()).slice(0, 7)) {
+      cache.lastGood.delete(key);
+      return { ...meta, status: 'unsubscribed', confirmedInactiveMonth, checkedAt: checkedAt.toISOString() };
+    }
     const isUnconfigured = err instanceof UnconfiguredError;
     const stale = cache.lastGood.get(key) || null;
     const error = err instanceof HttpError || isUnconfigured ? err.message : '读取用量失败，请稍后重试。';
@@ -1185,7 +1252,7 @@ async function describeJob(cache, { key, meta, run }) {
       status: isUnconfigured ? 'unconfigured' : 'error',
       error,
       stale: Boolean(keepStale),
-      checkedAt: new Date().toISOString()
+      checkedAt: checkedAt.toISOString()
     };
   }
 }
@@ -1206,7 +1273,8 @@ export async function buildSnapshot(store, { force = false } = {}) {
   const config = await store.load();
   const ttlSeconds = Math.max(10, Number(config.refreshSeconds) || 60);
   const now = Date.now();
-  if (!force && cache.snapshot && now < cache.snapshot.expiresAt) {
+  if (!force && cache.snapshot && now < cache.snapshot.expiresAt &&
+      usageDay(Date.parse(cache.snapshot.data.generatedAt)).slice(0, 7) === usageDay(now).slice(0, 7)) {
     return { ...cache.snapshot.data, cached: true };
   }
 
@@ -1290,10 +1358,16 @@ export async function buildSnapshot(store, { force = false } = {}) {
       const label = sub.name || 'OpenCode Go';
       jobs.push({
         key: `opencode-go:${sub.id}`,
-        meta: { id: `opencode-go:${sub.id}`, name: label, kind: 'opencode-go', windows: [], subscription: sub.id },
+        meta: { id: `opencode-go:${sub.id}`, name: label, kind: 'opencode-go', windows: [], subscription: sub.id, provider: sub.provider },
+        confirmedInactiveMonth: sub.confirmedInactiveMonth,
         run: async () => {
           const key = await getGoSubscriptionKey(store, sub);
           if (!key) throw new UnconfiguredError(`「${label}」还没填 Key（在「OpenCode Go 订阅」里填写）`);
+          // 形状不对的 Key 不再打上游：401 会被误读成"接口改版"，这里直接说清是填错了。
+          const problem = describeOpencodeGoKeyProblem(key);
+          if (problem) {
+            throw new UnconfiguredError(`「${label}」的 Key 不可用：${problem}。请在「OpenCode Go 订阅 → 换 Key」重新填写`);
+          }
           const card = await fetchOpencodeGoUsage({ key, id: `opencode-go:${sub.id}`, name: label });
           return { ...card, subscription: sub.id, provider: sub.provider };
         }
@@ -1442,33 +1516,47 @@ async function serveStatic(req, res, urlPath) {
 
 export async function createApp({ dataDir, env = process.env } = {}) {
   const store = createStore(dataDir);
-  const goOfficialEstimates = createGoOfficialEstimateReader();
+  const goOfficialEstimates = createGoOfficialEstimateReader({ dataDir: store.dataDir });
   await store.init();
   const initialConfig = await store.load();
   const port = Number(env.PORT || initialConfig.port || 8799);
   // P2：可选写令牌；为空时保持原行为（本机无认证）。
   const writeToken = String(env.QUOTA_BOARD_WRITE_TOKEN || '').trim();
 
+  async function syncGoSubscription(subscription, { force = false } = {}) {
+    const cards = cacheFor(store).snapshot?.data.providers || [];
+    const card = cards.find((item) => item.kind === 'opencode-go' && item.status === 'ok' &&
+      item.subscription === subscription.id && item.provider === subscription.provider);
+    const cycleEnd = card?.windows.find((window) => window.key === 'monthly')?.resetAt;
+    try {
+      const key = await getGoSubscriptionKey(store, subscription);
+      return await goOfficialEstimates.read({ id: subscription.id, route: subscription.provider, key, cycleEnd, force });
+    } catch {
+      return { status: 'unavailable', cycleEnd, officialTokens: { status: 'unavailable' } };
+    }
+  }
+
+  async function archiveGoUsage() {
+    const { providers: { opencodeGo } } = await store.load();
+    if (opencodeGo.enabled === false) return;
+    await Promise.all(goSubscriptions(opencodeGo).map((subscription) => syncGoSubscription(subscription)));
+  }
+
   // 后台自动快照：即使没人打开页面，也定期把当天用量并入长期存档。
   // 定时器 unref，不阻止进程退出；间隔默认 30 分钟，可通过 config 调整。
+  let archiverKick = null;
   let archiverTimer = null;
   const startDailyArchiver = () => {
     if (env.QUOTA_BOARD_DISABLE_ARCHIVER === '1') return;
-    const runOnce = async () => {
-      try {
-        await getDailyReport(store, true, 3650);
-      } catch {
-        /* 后台任务失败不影响服务 */
-      }
-    };
+    const runOnce = () => Promise.allSettled([getDailyReport(store, true, 3650), archiveGoUsage()]);
     // 启动 15 秒后跑一次（等配置/网络就绪），之后按间隔跑
-    const kick = setTimeout(() => {
+    archiverKick = setTimeout(() => {
       runOnce();
       const minutes = Math.max(5, Number((initialConfig.dailyArchiveMinutes || 30)));
       archiverTimer = setInterval(runOnce, minutes * 60 * 1000);
       if (archiverTimer.unref) archiverTimer.unref();
     }, 15000);
-    if (kick.unref) kick.unref();
+    archiverKick.unref();
   };
   const server = http.createServer(async (req, res) => {
     const boundPort = (server.address() && server.address().port) || port;
@@ -1692,27 +1780,18 @@ export async function createApp({ dataDir, env = process.env } = {}) {
         const config = await store.load();
         const goConfig = config.providers.opencodeGo;
         const force = url.searchParams.get('refresh') === '1';
-        const cards = cacheFor(store).snapshot?.data.providers || [];
         const configured = goConfig.enabled === false ? [] : goSubscriptions(goConfig);
         const [local, official] = await Promise.all([
           opencodeModelUsageForSubscriptions(goConfig, { force }),
-          Promise.all(configured.map(async (subscription) => {
-            const card = cards.find((item) => item.kind === 'opencode-go' && item.status === 'ok' &&
-              item.subscription === subscription.id && item.provider === subscription.provider);
-            const cycleEnd = card?.windows.find((window) => window.key === 'monthly')?.resetAt;
-            if (!cycleEnd) return { status: 'pending' };
-            try {
-              const key = await getGoSubscriptionKey(store, subscription);
-              return await goOfficialEstimates.read({ id: subscription.id, route: subscription.provider, key, cycleEnd, force });
-            } catch {
-              return { status: 'unavailable', cycleEnd };
-            }
-          }))
+          Promise.all(configured.map((subscription) => syncGoSubscription(subscription, { force })))
         ]);
         const byId = new Map(configured.map((sub, index) => [sub.id, official[index]]));
         return jsonResponse(res, 200, {
           ...local,
-          subscriptions: local.subscriptions.map((sub) => ({ ...sub, officialEstimate: byId.get(sub.id) }))
+          subscriptions: local.subscriptions.map((sub) => {
+            const { officialTokens, ...officialEstimate } = byId.get(sub.id) || {};
+            return { ...sub, officialEstimate, officialTokens };
+          })
         });
       }
 
@@ -1864,6 +1943,9 @@ export async function createApp({ dataDir, env = process.env } = {}) {
         const name = stringField(body.name, 60) || 'OpenCode Go';
         const provider = stringField(body.provider, 60) || 'opencode-go';
         const key = stringField(body.key, 500);
+        if (key && !isOpencodeGoKey(key)) {
+          throw new HttpError(400, '这不是 OpenCode Go API Key：应以 oc_sk_ 开头（当前值像是模型名或路由名）。请到 opencode.ai 控制台重新复制。');
+        }
         const subscriptions = Array.isArray(current.providers.opencodeGo.subscriptions)
           ? [...current.providers.opencodeGo.subscriptions]
           : [];
@@ -1894,16 +1976,28 @@ export async function createApp({ dataDir, env = process.env } = {}) {
         const subscriptions = current.providers.opencodeGo.subscriptions || [];
         const sub = subscriptions.find((item) => item.id === id);
         if (!sub) return jsonResponse(res, 404, { error: '没有这个订阅' });
+        const month = body.confirmedInactiveMonth;
+        if (month !== undefined && month !== null && (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))) {
+          throw new HttpError(400, '未订阅月份须使用 YYYY-MM 格式');
+        }
+        const key = stringField(body.key, 500);
+        if (key && !isOpencodeGoKey(key)) {
+          throw new HttpError(400, '这不是 OpenCode Go API Key：应以 oc_sk_ 开头（当前值像是模型名或路由名）。请到 opencode.ai 控制台重新复制。');
+        }
         if (body.name !== undefined) {
           const name = stringField(body.name, 60);
           if (name) sub.name = name;
         }
         if (body.provider !== undefined) {
           const provider = stringField(body.provider, 60);
-          if (provider) sub.provider = provider;
+          if (provider && provider !== sub.provider) {
+            sub.provider = provider;
+            delete sub.confirmedInactiveMonth;
+          }
         }
+        if (key || month === null) delete sub.confirmedInactiveMonth;
+        if (typeof month === 'string') sub.confirmedInactiveMonth = month;
         await store.saveConfig(current);
-        const key = stringField(body.key, 500);
         if (key) await store.setSecret(sub.keyRef, key);
         goOfficialEstimates.forget(id);
         invalidateAllCaches(store);
@@ -1998,6 +2092,7 @@ export async function createApp({ dataDir, env = process.env } = {}) {
   // 服务就绪后再挂后台归档，并把它挂到 server.close 上（关闭时自动清理）
   startDailyArchiver();
   server.once('close', () => {
+    if (archiverKick) clearTimeout(archiverKick);
     if (archiverTimer) clearInterval(archiverTimer);
     if (codexDeviceLoginDispose) {
       try {
@@ -2039,13 +2134,10 @@ if (isMain) {
     if (argPort > -1 && process.argv[argPort + 1]) env.PORT = process.argv[argPort + 1];
     const app = await startServer({ env });
     console.log(`额度面板已启动：${app.url}`);
-    console.log(`数据目录：${app.store.dataDir}`);
     console.log('仅监听 127.0.0.1，按 Ctrl+C 停止。');
   };
   start().catch((err) => {
-    console.error('启动失败：', err && err.message ? err.message : err);
+    console.error(err?.code === 'EADDRINUSE' ? '启动失败，端口已被占用。' : '启动失败，请检查端口、代理配置和目录权限。');
     process.exitCode = 1;
   });
 }
-
-

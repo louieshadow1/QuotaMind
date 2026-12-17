@@ -26,6 +26,12 @@ Available fields depend on each service and your setup. Official responses, loca
 
 [▶ Watch the 17-second introduction](docs/media/quotamind-demo-17s.mp4) · The video uses simulated data and Chinese narration.
 
+## On the main branch
+
+Check today's usage, the last seven days and the current month on the overview. Select an OpenCode Go subscription in the sidebar to see its remaining quota, estimated monthly shares and a breakdown of input, output and cached tokens. When Codex is offline, the dashboard identifies totals recovered from local records.
+
+These changes are available from source. The Windows download still matches the [v1.9.2 tag](https://github.com/louieshadow1/QuotaMind/tree/v1.9.2).
+
 ## Get started
 
 ### Windows

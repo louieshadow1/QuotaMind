@@ -58,6 +58,84 @@ test('服务端：静态页与空配置快照', async (t) => {
   assert.deepEqual(quota.body.codexSummary, { total: 0, active: 0, multi: false, accounts: [] });
 });
 
+test('Codex 顶部累计：401 缺累计快照时按账号补数，恢复后用新累计，重复登录不会刷新旧快照', async (t) => {
+  const { dir: dataDir, authPath } = await makeDataDir({ codexEnabled: true });
+  t.mock.method(os, 'homedir', () => dataDir);
+  const write = (name, value) => fs.writeFile(path.join(dataDir, name), JSON.stringify(value));
+  const auth = (id) => ({ tokens: { account_id: id, access_token: 'test-' + id } });
+  const day = '2024-02-02';
+  await write('codex-auth.json', auth('active'));
+  await write('other.json', auth('other'));
+  const archived = { name: '同名', authPath: path.join(dataDir, 'other.json') };
+  await write('config.json', {
+    port: 0, providers: {
+      codex: { enabled: true, liveName: '同名', authPath, accounts: [
+        { ...archived, id: 'one' }, { ...archived, id: 'duplicate' }, { id: 'alias', name: '别名', authPath }
+      ] },
+      deepseekPlatform: { enabled: false }, opencodeGo: { enabled: false }, relays: []
+    }
+  });
+  const cacheFile = path.join(dataDir, 'codex-lifetime.json');
+  const cache = async () => JSON.parse(await fs.readFile(cacheFile, 'utf8'));
+  await write('codex-lifetime.json', { removed: { lifetime: 1313 } });
+  await write('codex-daily.json', { accounts: { other: { name: '同名', daily: [{ date: day, tokens: 11 }] } } });
+  await write('daily-history.json', { days: {
+    [day]: { codexTokens: 41, codexByAccount: { active: 30, other: 11 } },
+    '2024-02-01': { codexTokens: 122, codexByAccount: { removed: 101, other: 21 } }
+  } });
+  const loopback = globalThis.fetch;
+  const stats = { active: 55, other: null };
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (new URL(url).hostname === '127.0.0.1') return loopback(url, init);
+    const id = init.headers['ChatGPT-Account-Id'];
+    if (stats[id] === null) return new Response(null, { status: 401 });
+    return Response.json({ profile: { display_name: id }, stats: { lifetime_tokens: stats[id] } });
+  });
+  const app = await startServer({ dataDir, env: { PORT: '0', QUOTA_BOARD_DISABLE_ARCHIVER: '1' } });
+  t.after(async () => {
+    await app.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+  const report = async () => {
+    const result = await jsonFetch(app.url + '/api/usage?refresh=1');
+    assert.equal(result.status, 200);
+    const codex = result.body.channels.find((channel) => channel.id === 'codex');
+    assert.equal(result.body.totalTokens, codex.tokens.total);
+    assert.equal(codex.accounts.length, 2);
+    assert.equal(codex.sessions, 2);
+    return codex;
+  };
+  const mixed = await report();
+  assert.equal(mixed.tokens.total, 87);
+  assert.equal(mixed.source, 'mixed');
+  assert.equal(mixed.duplicateLogins, 2);
+  assert.equal(mixed.liveAccounts, 1);
+  assert.equal(mixed.staleTokens, 32);
+  assert.deepEqual(mixed.accounts[1].archive, { firstDate: '2024-02-01', lastDate: day, days: 2 });
+  assert.equal((await cache()).other, undefined, '按日合计不能伪装成官方快照');
+  assert.equal((await cache()).removed.lifetime, 1313, '无关快照保留，但不计入');
+
+  stats.other = 70;
+  assert.equal((await report()).tokens.total, 125);
+  const saved = await cache();
+  stats.other = null;
+  stats.active = null;
+  const offline = await report();
+  assert.equal(offline.tokens.total, 125);
+  assert.equal(offline.staleAccounts, 2);
+  assert.deepEqual(await cache(), saved, '离线时不更新累计快照时间');
+
+  stats.active = 57;
+  stats.other = undefined;
+  assert.equal((await report()).tokens.total, 127, '缺少累计字段不覆盖旧值');
+  assert.deepEqual((await cache()).other, saved.other);
+  await fs.writeFile(cacheFile, '{broken');
+  const damaged = await report();
+  assert.equal(damaged.tokens.total, 89);
+  assert.match(damaged.warning, /保留原文件/);
+  assert.equal(await fs.readFile(cacheFile, 'utf8'), '{broken');
+});
+
 test('DeepSeek 顶部累计：冷启动归档、30 天滚动、离线重启和补录', async (t) => {
   const { dir: dataDir } = await makeDataDir();
   const timezone = process.env.TZ;
@@ -434,11 +512,11 @@ test('服务端：OpenCode Go Key 可写可清，且不回显', async (t) => {
   const saved = await jsonFetch(`${app.url}/api/opencode-go-key`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key: ('oc_sk_' + 'A'.repeat(20)) })
+    body: JSON.stringify({ key: ('oc_sk_' + 'A'.repeat(18)) })
   });
   assert.equal(saved.status, 200);
   const config = await jsonFetch(`${app.url}/api/config`);
-  assert.ok(!JSON.stringify(config.body).includes(('oc_sk_' + 'A'.repeat(20))));
+  assert.ok(!JSON.stringify(config.body).includes(('oc_sk_' + 'A'.repeat(18))));
 
   const cleared = await jsonFetch(`${app.url}/api/opencode-go-key`, { method: 'DELETE' });
   assert.equal(cleared.status, 200);
@@ -1035,6 +1113,8 @@ test('F3 单元：verifyImportedHistory 识别未落盘 / 数值变小', () => {
 
 test('G2：/api/config 路径脱敏，不泄露绝对路径', async (t) => {
   const { dir: dataDir } = await makeDataDir();
+  // 临时目录在不同系统上可能位于用户目录外。显式覆盖两种情况。
+  const home = t.mock.method(os, 'homedir', () => path.dirname(dataDir));
   const app = await startServer({ dataDir, env: { PORT: '0', QUOTA_BOARD_DISABLE_ARCHIVER: '1' } });
   t.after(async () => {
     await app.close();
@@ -1044,6 +1124,12 @@ test('G2：/api/config 路径脱敏，不泄露绝对路径', async (t) => {
   const config = await (await fetch(app.url + '/api/config')).json();
   assert.ok(config.paths && typeof config.paths.secretsFile === 'string', 'paths 应存在');
   assert.ok(config.paths.dataDir.startsWith('~'), 'home 下的 dataDir 应缩写为 ~ 形式，实际：' + config.paths.dataDir);
+  assert.equal(config.paths.dataDir, '~/' + path.basename(dataDir));
+  home.mock.mockImplementation(() => path.join(dataDir, 'other-home'));
+  const outside = await (await fetch(app.url + '/api/config')).json();
+  assert.equal(outside.paths.dataDir, path.basename(dataDir));
+  assert.equal(outside.paths.secretsFile, 'secrets.json');
+  assert.equal(outside.paths.configFile, 'config.json');
   for (const key of ['dataDir', 'configFile', 'secretsFile']) {
     assert.ok(!path.isAbsolute(config.paths[key]), key + ' 不得是绝对路径：' + config.paths[key]);
   }

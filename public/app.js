@@ -37,6 +37,10 @@ const deviceLoginName = document.querySelector('#device-login-name');
 const deviceLoginCopy = document.querySelector('#device-login-copy');
 const deviceLoginCancel = document.querySelector('#device-login-cancel');
 const DEVICE_LOGIN_PATH = '/api/codex/device-login';
+/* OpenCode Go API Key 形状：与服务端 lib/opencode-key.mjs 保持一致。
+   填错（贴了模型名/路由名）时立刻提示，不让它变成"上游 HTTP 401"的假故障。 */
+const GO_KEY_PATTERN = /^oc_sk_[A-Za-z0-9_]{12,}$/;
+const GO_KEY_HINT = '这不是 OpenCode Go API Key：应以 oc_sk_ 开头，请从 opencode.ai 控制台重新复制';
 const DEVICE_LOGIN_TERMINAL = ['success', 'failed', 'expired', 'cancelled'];
 let deviceLoginSession = null;
 let deviceLoginTimer = null;
@@ -44,8 +48,11 @@ let deviceLoginTimer = null;
 const state = {
   data: null,
   usage: null,
+  usageFailed: false,
   dailyData: null,
+  dailyFailed: false,
   goModels: null,
+  goSelection: null,
   config: null,
   loading: false,
   auto: true,
@@ -748,16 +755,19 @@ function usageBreakdownItem(name, value, metaLeft, share, palette, exactTokens) 
   item.style.setProperty('--ub-tint', `${color}22`);
   item.append(el('div', 'ub-name', name));
   item.append(el('div', 'ub-value', value == null ? '—' : fmtTokens(value)));
-  const meta = el('div', 'ub-meta');
-  meta.append(el('span', '', metaLeft));
-  meta.append(el('span', 'ub-share', `${share.toFixed(1)}%`));
-  item.append(meta);
+  // 不在数值与「亿、万」之间换行。
+  const meta = metaLeft.replace(/(\d) (?=[亿万])/g, '$1\u00a0');
+  item.append(el('div', 'ub-meta', meta), el('span', 'ub-share', fmtShare(share)));
   const bar = el('div', 'ub-bar');
   const fill = el('i');
   fill.style.width = `${Math.min(100, share)}%`;
   bar.append(fill);
   item.append(bar);
   return item;
+}
+
+function fmtShare(percent) {
+  return percent > 0 && percent < 0.05 ? '<0.1%' : percent.toFixed(1) + '%';
 }
 
 const usageShareEl = document.querySelector('#usage-share-chart');
@@ -775,19 +785,62 @@ function disposeUsageShare() {
   usageShareChart = null;
 }
 
-function renderUsageShare(sources, totalTokens) {
+const shareScopeEl = document.querySelector('#share-scope');
+const shareCaptionEl = document.querySelector('#share-caption');
+let shareScope = 'period';
+let displayedArchive = null;
+
+function setShareScope(scope) {
+  shareScope = scope;
+  for (const button of shareScopeEl.querySelectorAll('button')) {
+    const selected = button.dataset.scope === scope;
+    button.setAttribute('aria-pressed', String(selected));
+    button.classList.toggle('active', selected);
+  }
+}
+
+function showEmptyShare(message) {
+  disposeUsageShare();
+  usageShareContent.hidden = true;
+  usageShareEmpty.hidden = false;
+  usageShareEmpty.textContent = message;
+  shareCaptionEl.textContent = '';
+  displayedArchive = null;
+  document.querySelector('#usage-share-total').textContent = '';
+  usageShareList.replaceChildren();
+}
+
+shareScopeEl.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-scope]');
+  if (!button || button.dataset.scope === shareScope) return;
+  setShareScope(button.dataset.scope);
+  if (shareScope === 'lifetime') {
+    if (state.usage) renderUsage(state.usage);
+    else showEmptyShare(state.usageFailed ? '累计用量读取失败' : '正在读取累计用量…');
+  } else if (state.dailyData) {
+    renderTotalChart(state.dailyData);
+  } else {
+    showEmptyShare(state.dailyFailed ? '每日归档读取失败' : '正在读取每日归档…');
+  }
+});
+
+function renderUsageShare(sources, totalTokens, caption) {
+  shareCaptionEl.textContent = caption;
+  displayedArchive = shareScope === 'period' && totalRange === 'all' ? sources : null;
+  renderArchiveDifference();
   const parts = sources.filter(({ value }) => value > 0);
   usageShareContent.hidden = parts.length === 0;
   usageShareEmpty.hidden = parts.length > 0;
-  usageShareEmpty.textContent = '暂无已记录的用量';
+  usageShareEmpty.textContent = shareScope === 'period' ? '所选时段暂无已记录的用量' : '暂无已记录的用量';
   document.querySelector('#usage-share-total').textContent = fmtTokens(totalTokens);
   usageShareList.replaceChildren(...parts.map(({ name, value, color }) => {
     const row = el('li', 'usage-share-item');
+    row.title = `${name} · ${value.toLocaleString('zh-CN')} tokens`;
     const dot = el('span', 'usage-share-dot');
     dot.style.backgroundColor = color;
     const details = el('div', 'usage-share-details');
     details.append(el('span', 'usage-share-name', name), el('span', 'usage-share-value', fmtTokens(value) + ' tokens'));
-    row.append(dot, details, el('span', 'usage-share-percent', (value / totalTokens * 100).toFixed(1) + '%'));
+    row.append(dot, details, el('span', 'usage-share-percent', fmtShare(value / totalTokens * 100)));
     return row;
   }));
 
@@ -802,10 +855,11 @@ function renderUsageShare(sources, totalTokens) {
     animation: false,
     tooltip: {
       trigger: 'item',
+      confine: true,
       backgroundColor: themeColor('--surface', '#fffefb'),
       borderColor: themeColor('--line', '#e4dfd2'),
       textStyle: { color: themeColor('--ink', '#1f1e1d') },
-      formatter: ({ name, value }) => `${name}<br>${fmtTokens(value)} tokens · ${(value / totalTokens * 100).toFixed(1)}%`
+      formatter: ({ name, value }) => `${name}<br>${fmtTokens(value)} tokens · ${escapeHtml(fmtShare(value / totalTokens * 100))}`
     },
     series: [{
       type: 'pie',
@@ -831,19 +885,150 @@ function recordedGoTokens(channel, other) {
   return Math.max(0, aggregate - recordedTokens(other));
 }
 
-function renderUsage(data) {
-  const overviewVisible = !usageCardsEl.closest('#usage').hidden;
-  const shareVisible = !usageShareEl.closest('#total').hidden;
-  if (!overviewVisible && !shareVisible) return;
+// 总览的短期数字来自每日存档，独立于累计接口和热力图的筛选。
+function recordedStat(label, value, description) {
+  const stat = el('div', 'recorded-stat');
+  const text = value > 0 ? (value < 1 ? '<1' : fmtTokens(Math.round(value))) : '—';
+  stat.append(el('span', 'recorded-label', label), el('strong', 'recorded-value', text));
+  const amount = value > 0 ? `${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} tokens` : '暂无已记录用量';
+  stat.title = `${description} · ${amount}`;
+  return stat;
+}
+
+function renderRecentUsage() {
+  const root = usageCardsEl.querySelector('.usage-recent');
+  if (!root) return;
+  const note = usageCardsEl.querySelector('.usage-asof');
+  const data = state.dailyData;
+  const days = historySeries(data, '30');
+  if (!days.length) {
+    root.replaceChildren();
+    note.textContent = state.dailyFailed ? '每日归档暂时无法读取' : data ? '暂无每日归档' : '正在读取每日归档…';
+    return;
+  }
+
+  const last = days.at(-1).date;
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const stats = [
+    [last === today ? '今日' : last.slice(5), days.slice(-1)],
+    ['近 7 天', days.slice(-7)],
+    [last === today ? '本月' : last.slice(0, 7), historySeries(data, 'month')]
+  ];
+  const metrics = el('div', 'recent-metrics');
+  for (const [label, entries] of stats) {
+    const sum = entries.reduce((n, entry) => n + totalOf(entry), 0);
+    metrics.append(recordedStat(label, sum, dateSpan(entries)));
+  }
+
+  const trend = el('button', 'recent-trend');
+  trend.type = 'button';
+  trend.setAttribute('aria-label', '查看近 30 天用量趋势');
+  const label = el('span', 'recorded-label', '近 30 天走势');
+  trend.append(label);
+  const bars = el('span', 'recent-bars');
+  bars.setAttribute('aria-hidden', 'true');
+  const totals = days.map(totalOf);
+  const max = Math.max(1, ...totals);
+  for (const [index, value] of totals.entries()) {
+    const bar = el('span', 'recent-day');
+    bar.title = `${days[index].date} · ${value ? value.toLocaleString('zh-CN') + ' tokens' : '暂无已记录用量'}`;
+    bar.dataset.preview = `${days[index].date.slice(5)} · ${value ? fmtTokens(value) : '—'}`;
+    const fill = el('i');
+    if (value > 0) fill.style.height = `${Math.max(5, value / max * 100)}%`;
+    bar.append(fill);
+    bars.append(bar);
+  }
+  // 不增加浮层。指针移过小柱时，原位显示当天的用量。
+  bars.addEventListener('pointerover', (event) => {
+    if (event.pointerType === 'touch') return;
+    const day = event.target.closest('.recent-day');
+    if (day) label.textContent = day.dataset.preview;
+  });
+  bars.addEventListener('pointerleave', () => { label.textContent = '近 30 天走势'; });
+  trend.append(bars);
+  trend.addEventListener('click', () => {
+    totalRange = totalRangeEl.value = '30';
+    setTotalMode('bar');
+    setShareScope('period');
+    navigateDashboard('total');
+  });
+  const restoreFocus = root.contains(document.activeElement);
+  root.replaceChildren(metrics, trend);
+  if (restoreFocus) trend.focus({ preventScroll: true });
+  const freshness = state.dailyFailed ? '更新失败，保留上次数据' : '含本机估算';
+  const dateNote = last === today ? '近期用量按日归档' : `每日归档至 ${last}`;
+  note.textContent = `${dateNote} · UTC+8 · ${freshness}`;
+}
+
+// 汇总总览和对照归档共用同一套去重规则，不能把其它路由再次算入 Go。
+function recordedUsage(data) {
   const channels = Array.isArray(data.channels) ? data.channels : [];
   const codex = channels.find((channel) => channel.id === 'codex');
   const deepseek = channels.find((channel) => channel.id === 'deepseek');
   const opencode = channels.find((channel) => channel.id === 'opencode');
   const other = channels.find((channel) => channel.id === 'opencode-other');
-  const codexTokens = recordedTokens(codex);
-  const deepseekTokens = recordedTokens(deepseek);
-  const otherTokens = recordedTokens(other);
-  const goTokens = recordedGoTokens(opencode, other);
+  return {
+    codex, deepseek, opencode, other,
+    codexTokens: recordedTokens(codex),
+    deepseekTokens: recordedTokens(deepseek),
+    opencodeTokens: recordedGoTokens(opencode, other),
+    opencodeOtherTokens: recordedTokens(other)
+  };
+}
+
+function renderArchiveDifference() {
+  shareCaptionEl.querySelector('.archive-difference')?.remove();
+  if (!displayedArchive || !state.usage || state.usageFailed || state.dailyFailed) return;
+  const recorded = recordedUsage(state.usage);
+  const differences = displayedArchive.map(({ key, name, value }) =>
+    ({ name, delta: value - recorded[key] })).filter(({ delta }) => delta !== 0);
+  if (!differences.length) return;
+  const net = differences.reduce((sum, source) => sum + source.delta, 0);
+  const amount = Math.abs(net).toLocaleString('zh-CN');
+  const message = net ? `归档比总览${net > 0 ? '多' : '少'} ${amount} Token` : '归档与总览合计相同';
+  const names = differences.map(({ name }) => name).join('、');
+  const note = el('span', 'archive-difference', `${message}，差异在${names}`);
+  note.title = differences.map(({ name, delta }) =>
+    `${name} ${delta > 0 ? '+' : ''}${delta.toLocaleString('zh-CN')} Token`).join(' · ');
+  shareCaptionEl.append(note);
+}
+
+function renderCodexAmounts(item, accounts, notes) {
+  const names = accounts.map((account, i) =>
+    account.displayName || account.username || account.name || `账号 ${i + 1}`);
+  const counts = new Map();
+  for (const name of names) counts.set(name, (counts.get(name) || 0) + 1);
+  const meta = item.querySelector('.ub-meta');
+  meta.replaceChildren();
+  meta.classList.add('ub-accounts');
+  accounts.forEach((account, index) => {
+    const name = disambiguateAccountName(names[index], account.id, counts);
+    const archive = account.source === 'daily-archive' && account.archive;
+    const source = archive ? '按日归档' : account.cached ? '累计快照' : '官方累计';
+    const amount = account.lifetimeTokens;
+    const row = el('div', 'ub-account');
+    row.append(el('span', 'ub-account-name', name), el('span', '', source),
+      el('span', 'ub-account-value', fmtTokens(amount)));
+    row.title = `${name} · ${source} · ${Number(amount).toLocaleString('en-US')} tokens`;
+    if (archive) {
+      const range = `${archive.firstDate} 至 ${archive.lastDate}（${archive.days} 天有记录）`;
+      row.title += ` · ${range}`;
+      notes.push(`${name} 暂无实时累计，已计入按日归档 · ${range}`);
+    } else if (account.cached) {
+      const fetched = Date.parse(account.fetchedAt);
+      const date = Number.isFinite(fetched) ? new Date(fetched).toLocaleDateString('zh-CN') + ' ' : '';
+      notes.push(`${name} 已计入 ${date}累计快照。`);
+    }
+    meta.append(row);
+  });
+}
+
+function renderUsage(data) {
+  const overviewVisible = !usageCardsEl.closest('#usage').hidden;
+  const shareVisible = !usageShareEl.closest('#total').hidden && shareScope === 'lifetime';
+  if (!overviewVisible && !shareVisible) return;
+  const { codex, deepseek, opencode, other, codexTokens, deepseekTokens,
+    opencodeTokens: goTokens, opencodeOtherTokens: otherTokens } = recordedUsage(data);
   const palette = usagePalette();
   const otherColor = moduleColor('other', '#8c8379');
   const sources = [
@@ -854,56 +1039,39 @@ function renderUsage(data) {
   ];
   const totalTokens = sources.reduce((sum, part) => sum + part.value, 0);
   if (shareVisible) {
-    renderUsageShare(sources, totalTokens);
+    renderUsageShare(sources, totalTokens, state.usageFailed
+      ? '总览累计 · 更新失败，沿用上次数据'
+      : '按各渠道累计值汇总，OpenCode Go 按本机统计，不受上方日期筛选影响。');
     return;
   }
+  const restoreTrendFocus = usageCardsEl.querySelector('.recent-trend') === document.activeElement;
   usageCardsEl.replaceChildren();
   const card = el('article', 'usage-card total usage-summary');
   const top = el('div', 'usage-top');
-  top.append(el('span', 'usage-name', '合计'), el('span', 'usage-badge', '已记录用量'));
+  top.append(el('span', 'usage-name', '累计用量'), el('span', 'usage-badge', '各渠道合计'));
   card.append(top);
   const totalEl = el('div', 'usage-total usage-total-big', fmtTokens(totalTokens));
   totalEl.append(el('small', '', 'tokens'));
   totalEl.title = `精确值：${Number(totalTokens).toLocaleString('en-US')} tokens（各块按亿四舍五入，逐项相加可能差 0.01）`;
-  card.append(totalEl);
+  card.append(totalEl, el('div', 'usage-recent'));
   const breakdown = el('div', 'usage-breakdown');
-  // Codex 合成一个盒子：数值 = 两个账号累计之和（快照账号也计入），
-  // 小字里拆出各账号，与 OpenCode Go「多个订阅合计」的呈现保持一致。
-  const staleAccounts = [];
+  const codexNotes = [];
   if (codex) {
     const accounts = Array.isArray(codex.accounts) ? codex.accounts : [];
-    for (const account of accounts) if (account.cached) staleAccounts.push(account);
-    if (accounts.length) {
-      const total = codexTokens;
-      const split = accounts
-        .map((account, index) => {
-          const name = account.displayName || account.username || account.name || `账号 ${index + 1}`;
-          const tail = account.cached ? '（快照）' : '';
-          return `${name} ${fmtTokens(account.lifetimeTokens || 0)}${tail}`;
-        })
-        .join(' · ');
-      breakdown.append(
-        usageBreakdownItem(
-          accounts.length > 1 ? `Codex（${accounts.length} 个账号合计）` : 'Codex',
-          total,
-          `官方累计 · ${split}`,
-          totalTokens ? (total / totalTokens) * 100 : 0,
-          palette.codex[0],
-          total
-        )
-      );
-    } else {
-      breakdown.append(
-        usageBreakdownItem(
-          'Codex',
-          codexTokens,
-          codex.source === 'local' ? '本机会话日志' : '官方累计',
-          totalTokens ? (codexTokens / totalTokens) * 100 : 0,
-          palette.codex[0],
-          codexTokens
-        )
-      );
+    const item = usageBreakdownItem(
+      accounts.length > 1 ? `Codex（${accounts.length} 个账号合计）` : 'Codex',
+      codexTokens,
+      codex.source === 'local' ? '本机会话日志' : '官方累计',
+      totalTokens ? (codexTokens / totalTokens) * 100 : 0,
+      palette.codex[0],
+      codexTokens
+    );
+    if (accounts.length) renderCodexAmounts(item, accounts, codexNotes);
+    if (codex.unavailableAccounts?.length) {
+      codexNotes.push(`${codex.unavailableAccounts.join('、')} 缺少累计和按日记录，未计入账号合计。`);
     }
+    if (codex.warning) codexNotes.push(codex.warning);
+    breakdown.append(item);
   }
 
   if (deepseek) {
@@ -930,27 +1098,23 @@ function renderUsage(data) {
     const value = goTokens;
     const subs = Array.isArray(opencode.subs) ? opencode.subs : [];
     const realSubs = [...new Map(subs.filter((item) => item.provider).map((item) => [item.provider, item])).values()];
-    const shortName = (name) => {
-      const text = String(name || '');
-      return text.replace(/^opencode\s+go\s*[（(](.+)[）)]$/i, '$1').trim();
-    };
     const split = realSubs.length > 1
       ? realSubs
-          .map((item) => `${shortName(item.name)} ${fmtTokens(item.tokens.total)}`)
+          .map((item) => `${shortGoName(item.name)} ${fmtTokens(item.tokens.total)}`)
           .join(' · ')
       : '';
     const cost = Math.max(0, Number(opencode.costCny || 0) - Number(other?.costCny || 0));
     const metaLeft = `套餐内 ≈ ¥${cost.toFixed(2)}${split ? ` · ${split}` : ''}`;
-    breakdown.append(
-      usageBreakdownItem(
-        realSubs.length > 1 ? `OpenCode Go（${realSubs.length} 个订阅合计）` : 'OpenCode Go',
-        value,
-        metaLeft,
-        totalTokens ? (value / totalTokens) * 100 : 0,
-        palette.opencode,
-        value
-      )
+    const item = usageBreakdownItem(
+      realSubs.length > 1 ? `OpenCode Go（${realSubs.length} 个订阅合计）` : 'OpenCode Go',
+      value,
+      metaLeft,
+      totalTokens ? (value / totalTokens) * 100 : 0,
+      palette.opencode,
+      value
     );
+    item.querySelector('.ub-name').prepend(openCodeMark());
+    breakdown.append(item);
   }
   if (other) {
     const value = otherTokens;
@@ -966,33 +1130,39 @@ function renderUsage(data) {
     );
   }
 
-  if (staleAccounts.length) {
-    const parts = staleAccounts
-      .map(
-        (account) =>
-          `${account.displayName || account.username || account.name} ${fmtTokens(account.lifetimeTokens || 0)}（${new Date(account.fetchedAt).toLocaleDateString('zh-CN')} 快照）`
-      )
-      .join(' · ');
-    card.append(
-      el('div', 'usage-stale-line', `其中 ${parts}为历史快照，已计入上面的 Codex 合计`)
-    );
-  }
-
   card.append(breakdown);
+  const footer = el('div', 'usage-stale-line');
+  for (const note of codexNotes) footer.append(el('span', '', note));
+  footer.append(el('span', 'usage-asof'));
+  card.append(footer);
   usageCardsEl.append(card);
-  usageUpdatedEl.textContent = `统计于 ${new Date(data.generatedAt).toLocaleTimeString('zh-CN', { hour12: false })}`;
+  renderRecentUsage();
+  if (restoreTrendFocus) card.querySelector('.recent-trend')?.focus({ preventScroll: true });
+  usageUpdatedEl.textContent = state.usageFailed ? '累计更新失败，沿用上次数据' : `统计于 ${new Date(data.generatedAt).toLocaleTimeString('zh-CN', { hour12: false })}`;
 }
 async function loadUsage(force = false) {
   try {
     const data = await api(`/api/usage${force ? '?refresh=1' : ''}`);
     const firstLoad = !state.usage;
+    state.usageFailed = false;
     state.usage = data;
     renderUsage(data);
     if (firstLoad) syncInitialDailyAnchor();
     if (state.data) render();
   } catch {
-    usageUpdatedEl.textContent = 'Token 统计失败';
-    if (!state.usage) usageShareEmpty.textContent = '暂时无法读取用量';
+    state.usageFailed = true;
+    usageUpdatedEl.textContent = state.usage ? '累计更新失败，沿用上次数据' : '累计用量读取失败';
+    if (!state.usage) {
+      usageCardsEl.replaceChildren(el('div', 'skeleton small', '暂时无法读取累计用量，可点击右上角刷新重试。'));
+    }
+    if (shareScope === 'lifetime') {
+      if (state.usage) renderUsage(state.usage);
+      else showEmptyShare('累计用量读取失败');
+    }
+    if (cardsEl.querySelector('.go-deck')) render();
+  } finally {
+    // 累计与按日归档可以按任意先后顺序返回。
+    renderArchiveDifference();
   }
 }
 
@@ -1215,26 +1385,20 @@ function dailyValues(series, metric) {
 const DARK_QUERY = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
 function echartsTheme() {
-  const dark = Boolean(DARK_QUERY && DARK_QUERY.matches);
-  return dark
-    ? {
-        empty: 'rgba(243, 240, 233, 0.06)',
-        gap: '#30302e',
-        label: '#8b867c',
-        tipBg: 'rgba(38, 38, 36, 0.97)',
-        tipBorder: 'rgba(243, 240, 233, 0.16)',
-        tipText: '#f3f0e9',
-        emphasis: '#f3f0e9'
-      }
-    : {
-        empty: 'rgba(31, 30, 29, 0.055)',
-        gap: '#fffefb',
-        label: '#918b7f',
-        tipBg: 'rgba(255, 254, 251, 0.98)',
-        tipBorder: 'rgba(31, 30, 29, 0.12)',
-        tipText: '#1f1e1d',
-        emphasis: '#1f1e1d'
-      };
+  const dark = document.documentElement.dataset.mode === 'dark';
+  const surface = themeColor('--surface', dark ? '#30302e' : '#fffefb');
+  const ink = themeColor('--ink', dark ? '#f3f0e9' : '#1f1e1d');
+  return {
+    empty: dark ? 'rgba(233,239,249,.08)' : 'rgba(45,58,79,.065)',
+    gap: surface,
+    label: themeColor('--muted', dark ? '#a9a49a' : '#6f6a60'),
+    tipBg: surface,
+    tipBorder: themeColor('--line', dark ? '#423f3a' : '#e4dfd2'),
+    tipText: ink,
+    emphasis: ink,
+    accent: themeColor('--accent', '#c96442'),
+    animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  };
 }
 
 function providerLabel(provider) {
@@ -1532,6 +1696,7 @@ function calendarOption({ series, metric, values, max, cell }) {
   const theme = echartsTheme();
 
   return {
+    animation: theme.animate,
     animationDuration: 260,
     backgroundColor: 'transparent',
     tooltip: {
@@ -1676,13 +1841,9 @@ function renderDaily(data) {
   // ① 合计热力图（所有来源相加，常驻显示）
   const totalMetric = {
     key: '__total',
-    name: '所有来源合计',
-    color: '#5b4a3e',
-    getValue: (entry) =>
-      Number(entry.codexTokens || 0) +
-      Number(entry.deepseekTokens || 0) +
-      Number(entry.opencodeTokens || 0) +
-      Number(entry.opencodeOtherTokens || 0),
+    name: '按日归档合计',
+    color: themeColor('--accent', '#5b4a3e'),
+    getValue: totalOf,
   };
   if (!dailyFilter || dailyFilter.has(totalMetric.key)) dailyRowsEl.append(renderDailyRow(totalMetric, series, offsets.get(totalMetric.key)));
 
@@ -1729,9 +1890,10 @@ function renderDaily(data) {
   accounts.forEach((account, index) => {
     const id = account && account.accountId;
     if (!id) return;
+    const dailyAccount = data.codexAccounts?.find((entry) => entry.id === id && !entry.orphan);
     sourceMetrics.push({
       key: `acc:${id}`,
-      name: truncateText('账号 · ' + disambiguateAccountName(account.displayName || account.name, id), DISPLAY_NAME_LIMIT),
+      name: truncateText('账号 · ' + (dailyAccount?.name || disambiguateAccountName(account.displayName || account.name, id)), DISPLAY_NAME_LIMIT),
       color: ['#c15f3c', '#cf795a', '#dc9a80'][index % 3],
       getValue: (entry) => Number((entry.codexByAccount || {})[id] || 0),
     });
@@ -1816,7 +1978,7 @@ function renderDaily(data) {
     ? `已存档 ${data.history.days} 天${data.history.firstDate ? `（自 ${data.history.firstDate}）` : ''}`
     : '长期存档已开启';
   const rangeLabel = dailyRange === '90' ? '近 90 天' : dailyRange === 'all' ? '全部历史' : '近一年';
-  dailyUpdatedEl.textContent = `${rangeLabel} · ${modeLabel} · ${history}`;
+  dailyUpdatedEl.textContent = state.dailyFailed ? '每日归档更新失败，沿用上次数据' : `${rangeLabel} · ${modeLabel} · ${history}`;
 }
 
 function renderActiveHistoryView(data) {
@@ -1826,6 +1988,10 @@ function renderActiveHistoryView(data) {
 
 function historySeries(data, range) {
   const series = Array.isArray(data?.series) ? data.series : [];
+  if (range === 'month' && series.length) {
+    const month = series.at(-1).date.slice(0, 7);
+    return series.filter(({ date }) => date.startsWith(month));
+  }
   if (range !== 'all') return series.slice(-Number(range));
   const firstDate = data?.history?.firstDate;
   return firstDate ? series.filter(({ date }) => date >= firstDate) : [];
@@ -1840,11 +2006,19 @@ async function loadDaily(force = false) {
     const data = await api(`/api/daily?days=${days}${force ? '&refresh=1' : ''}`);
     if (request !== dailyRequest) return;
     const firstLoad = !state.dailyData;
+    state.dailyFailed = false;
     state.dailyData = data;
+    renderRecentUsage();
+    renderGoTrends();
     renderActiveHistoryView(data);
     if (firstLoad) syncInitialDailyAnchor();
   } catch {
-    if (request === dailyRequest) dailyUpdatedEl.textContent = '每日用量统计失败';
+    if (request !== dailyRequest) return;
+    state.dailyFailed = true;
+    dailyUpdatedEl.textContent = '每日用量统计失败';
+    renderRecentUsage();
+    renderGoTrends();
+    renderTotalChart(state.dailyData);
   }
 }
 
@@ -1886,6 +2060,7 @@ function statusChip(status) {
   const map = {
     ok: ['正常', 'ok'],
     error: ['查询失败', 'error'],
+    unsubscribed: ['本月未订阅', 'unconfigured'],
     unconfigured: ['未配置', 'unconfigured'],
     stale: ['历史数据', 'stale']
   };
@@ -1905,11 +2080,10 @@ function windowMeta(window) {
   const fragment = document.createDocumentFragment();
   const used = clampQuotaPercent(window.usedPercent);
   if (used !== null) {
-    fragment.append(el('span', '', '已用 ' + fmtQuotaPercent(used)));
-    fragment.append(el('span', '', ' · 剩余 ' + fmtQuotaPercent(100 - used)));
+    fragment.append(el('span', 'window-usage', `已用 ${fmtQuotaPercent(used)} · 剩余 ${fmtQuotaPercent(100 - used)}`));
   }
   if (window.resetAt) {
-    if (fragment.childNodes.length) fragment.append(el('span', '', ' · '));
+    if (fragment.childNodes.length) fragment.append(el('span', 'reset-delimiter', ' · '));
     const timer = el('span', '', fmtReset(window.resetAt));
     timer.dataset.reset = window.resetAt;
     fragment.append(timer);
@@ -2109,7 +2283,7 @@ function loadGoModelUsage(force = false) {
       if (goModelRequest !== request) return;
       const changed = JSON.stringify(state.goModels) !== JSON.stringify(data);
       state.goModels = data;
-      if (changed && cardsEl.clientWidth) render();
+      if (changed) render();
     })
     .finally(() => {
       if (goModelRequest === request) goModelRequest = null;
@@ -2129,12 +2303,298 @@ function goEstimateSyncHint(official, cycleEnd) {
   }
 }
 
-function createGoModelCard(provider) {
-  const report = state.goModels;
+function goModelEntry(provider) {
   const configured = state.config?.providers?.opencodeGo?.subscriptions?.find(({ id }) => id === provider.subscription);
   const route = provider.provider || configured?.provider;
-  const entry = report?.subscriptions?.find((item) =>
+  return state.goModels?.subscriptions?.find((item) =>
     item.id === provider.subscription && (!route || item.provider === route));
+}
+
+function quotaIcon(name) {
+  const icon = window.lucide?.icons?.[name];
+  const node = icon && window.lucide.createElement ? window.lucide.createElement(icon) : el('span');
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}
+
+function quotaSection(title, caption, icon) {
+  const head = el('div', 'usage-head quota-group-head');
+  const heading = el('h2', '', title);
+  heading.prepend(quotaIcon(icon));
+  head.append(heading, el('span', 'usage-updated', caption));
+  return head;
+}
+
+// 产品标记只放在分组标题上，账号页签继续使用各自的登录来源图标。
+function openCodeMark() {
+  const mark = el('span', 'opencode-mark');
+  mark.setAttribute('aria-hidden', 'true');
+  return mark;
+}
+
+// 只根据用户设置的显示名选择图标，归属、切换和刷新始终按 subscription 匹配。
+function goAccount(provider) {
+  const label = shortGoName(provider.name || provider.subscription);
+  if (/^(谷歌|google)$/i.test(label)) return { kind: 'google', label: 'Google' };
+  if (/^github$/i.test(label)) return { kind: 'github', label: 'GitHub' };
+  if (/^outlook$/i.test(label)) return { kind: 'outlook', label: 'Outlook' };
+  return { kind: 'custom', label: label || 'OpenCode Go' };
+}
+
+// 本机绘制账号标识，不向第三方发送页面请求。
+const goAccountPaths = {
+  google: [
+    ['#4285f4', 'M22.6 12.25c0-.78-.07-1.54-.2-2.25H12v4.26h5.94a5.1 5.1 0 0 1-2.2 3.34v2.76h3.56c2.08-1.91 3.3-4.72 3.3-8.11Z'],
+    ['#34a853', 'M12 23c2.97 0 5.46-.98 7.3-2.64l-3.56-2.76a6.6 6.6 0 0 1-3.74 1.07 6.65 6.65 0 0 1-6.26-4.59H2.06v2.85A11 11 0 0 0 12 23Z'],
+    ['#fbbc05', 'M5.74 14.08a6.7 6.7 0 0 1 0-4.16V7.07H2.06a11.08 11.08 0 0 0 0 9.86Z'],
+    ['#ea4335', 'M12 5.33a6 6 0 0 1 4.21 1.65l3.15-3.15A10.55 10.55 0 0 0 12 1a11 11 0 0 0-9.94 6.07l3.68 2.85A6.65 6.65 0 0 1 12 5.33Z']
+  ],
+  github: [
+    ['currentColor', 'M12 .8a11.5 11.5 0 0 0-3.64 22.4c.57.11.78-.25.78-.55v-2.14c-3.19.69-3.86-1.36-3.86-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.18 1.77 1.18 1.03 1.77 2.7 1.26 3.36.97.11-.75.41-1.26.74-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.73.8 1.17 1.83 1.17 3.08 0 4.41-2.68 5.38-5.24 5.67.41.36.78 1.06.78 2.14v3.16c0 .31.2.67.79.55A11.5 11.5 0 0 0 12 .8Z']
+  ],
+  outlook: [
+    ['#0e54ad', 'M6 3a1 1 0 0 1 1-1h13a1 1 0 0 1 1 1v17H6Z'],
+    ['#35baff', 'M7 5h13v10H7Z'],
+    ['#0d6abe', 'M7 10h16v11H7Z'],
+    ['#5acaff', 'M6 9h17l-9 7Z'],
+    ['#1896ec', 'M23 10v10a1 1 0 0 1-1 1H6Z'],
+    ['#1454ad', 'M1 6h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z'],
+    ['white', 'M6.5 8.2c-4.9 0-5.2 8.6-.1 8.6s5.3-8.6.1-8.6Zm0 1.6c2.7 0 2.55 5.4 0 5.4s-2.7-5.4 0-5.4Z']
+  ]
+};
+
+function goAccountMark(kind) {
+  const mark = el('span', 'go-account-mark');
+  mark.setAttribute('aria-hidden', 'true');
+  const paths = goAccountPaths[kind];
+  if (!paths) {
+    mark.append(quotaIcon('UserRound'));
+    return mark;
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  for (const [fill, shape] of paths) {
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('fill', fill);
+    path.setAttribute('fill-rule', 'evenodd');
+    path.setAttribute('d', shape);
+    svg.append(path);
+  }
+  mark.append(svg);
+  return mark;
+}
+
+function createGoIdentity(account, card) {
+  const header = el('header', 'go-identity');
+  const head = card.querySelector('.card-head');
+  const name = head.querySelector('.card-name');
+  // 标准账号名已在页签中展示。自定义长名称在卡内保留完整可见文本。
+  if (account.kind === 'custom') name.textContent = account.label;
+  else name.remove();
+  if (!head.querySelector('.card-title').childElementCount) head.querySelector('.card-title').remove();
+  const trend = el('div', 'go-trend');
+  trend.hidden = true;
+  header.append(head, card.querySelector('.card-foot'), trend);
+  return header;
+}
+
+// 沿用每日用量热力图的 UTC+8 归档。缺路由记录的日期按零计，来源不唯一时隐藏趋势。
+function renderGoTrends() {
+  const days = historySeries(state.dailyData, '14');
+  const configured = state.config?.providers?.opencodeGo?.subscriptions || [];
+  const providers = (state.data?.providers || []).filter(p => p.kind === 'opencode-go' && p.subscription);
+  const routeFor = p => p.provider || configured.find(s => s.id === p.subscription)?.provider;
+  const ready = !state.dailyFailed && days.length === 14 && days.every(({ date }, i) =>
+    i === 0 || Date.parse(date) - Date.parse(days[i - 1].date) === 86400000);
+  for (const pair of cardsEl.querySelectorAll('.go-quota-pair')) {
+    const trend = pair.querySelector('.go-trend');
+    trend.hidden = true;
+    if (!ready) continue;
+    const p = providers.find(item => item.subscription === pair.dataset.subscription);
+    if (!p || p.status !== 'ok' || p.stale) continue;
+    const route = routeFor(p);
+    if (!route || goModelEntry(p)?.status === 'ambiguous' ||
+        providers.some(other => other !== p && routeFor(other) === route) ||
+        configured.some(other => other.id !== p.subscription && other.provider === route)) continue;
+    const values = days.map(day => Number(day.opencodeByProvider?.[route] ?? 0));
+    const peak = Math.max(...values);
+    if (!(peak > 0) || !values.every(v => Number.isSafeInteger(v) && v >= 0)) continue;
+    const sum = values.reduce((a, b) => a + b, 0);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 108 30');
+    svg.setAttribute('aria-hidden', 'true');
+    const points = values.map((value, i) => `${2 + i * 8} ${(27 - 24 * value / peak).toFixed(2)}`).join(' L');
+    for (const d of [`M2 29 L${points} L106 29 Z`, `M${points}`]) {
+      const path = document.createElementNS(svg.namespaceURI, 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    const caption = el('span', '', '本机近 14 天');
+    trend.title = `本机归档 UTC+8 · ${dateSpan(days)} · ${sum.toLocaleString('zh-CN')} Token`;
+    trend.setAttribute('aria-label', trend.title);
+    trend.setAttribute('role', 'img');
+    trend.replaceChildren(caption, el('strong', '', fmtTokens(sum)), svg);
+    trend.hidden = false;
+  }
+}
+
+function goTokenRow(label, count, info, official = false) {
+  const row = el('div', 'go-token-row');
+  const value = el('strong', 'go-token-value', count == null ? '—' : fmtTokens(count));
+  if (count != null) value.title = `精确值：${Number(count).toLocaleString('zh-CN')} tokens`;
+  const caption = el('span', 'go-token-label', label);
+  caption.prepend(quotaIcon(official ? 'Cloud' : 'Monitor'));
+  if (official) caption.append(el('span', 'go-cross-device', '跨设备'));
+  row.append(caption, value, el('span', 'go-token-info', info));
+  return row;
+}
+
+function goOfficialTokensNote(provider) {
+  const label = '官网累计 Token';
+  const unavailable = (message) => goTokenRow(label, null, message, true);
+  if (!state.goModels) return unavailable('正在读取…');
+  const official = goModelEntry(provider)?.officialTokens;
+  if (official?.status === 'denied') return unavailable('缺少官网用量读取权限');
+  if (official?.status === 'empty') return unavailable('官网导出暂无 Go 用量记录');
+  if ((official?.status === 'ok' || official?.status === 'stale') &&
+      Number.isSafeInteger(official.totalTokens) && official.totalTokens >= 0 &&
+      official.from && official.through) {
+    const syncStatus = official.status === 'stale' ? ' · 同步暂缓' : '';
+    const row = goTokenRow(label, official.totalTokens, `UTC ${official.from} 至 ${official.through}${syncStatus}`, true);
+    row.title = '范围为已记录的首尾日期，中间可能有缺口。';
+    return row;
+  }
+  return unavailable('暂时无法读取官网用量');
+}
+
+function detailPercent(count, total) {
+  const ratio = total > 0 ? count / total * 100 : 0;
+  return ratio > 0 && ratio < 0.01 ? '<0.01%' : `${ratio.toFixed(2)}%`;
+}
+
+const mixKeys = ['input', 'output', 'cache'];
+function tokenMixBar(counts) {
+  const bar = el('span', 'go-mix-bar');
+  bar.setAttribute('aria-hidden', 'true');
+  for (const key of mixKeys) {
+    const part = el('span', 'mix-' + key);
+    part.style.width = (counts.total > 0 ? counts[key] / counts.total * 100 : 0) + '%';
+    bar.append(part);
+  }
+  return bar;
+}
+
+function tokenMixSummary(totals) {
+  const mix = el('span', 'go-mix');
+  mix.append(tokenMixBar(totals));
+  for (const [i, label] of ['输入', '输出', '缓存'].entries()) {
+    const key = mixKeys[i];
+    mix.append(el('span', 'mix-key mix-' + key, `${label} ${detailPercent(totals[key], totals.total)}`));
+  }
+  mix.title = '官网明细合计占比 · 未缓存输入、输出、缓存读写';
+  return mix;
+}
+
+function createGoOfficialModelDetails(provider, open) {
+  const panel = el('details', 'panel go-official-model-details');
+  panel.dataset.subscription = provider.subscription;
+  panel.open = open;
+  const title = '官网模型 Token 明细';
+  const summary = el('summary');
+  const heading = el('span', 'go-detail-title', title);
+  heading.prepend(quotaIcon('TableProperties'));
+  summary.append(heading);
+  const accessibleTitle = `${title} · ${provider.name}`;
+  summary.setAttribute('aria-label', accessibleTitle);
+  panel.append(summary);
+
+  const official = goModelEntry(provider)?.officialTokens;
+  const detail = official?.detail;
+  if (!detail?.models?.length || !['ok', 'stale'].includes(official.status)) {
+    const messages = {
+      denied: '缺少官网用量读取权限。',
+      empty: '官网暂无这条订阅的用量记录。',
+      ok: '暂无可拆分的官网模型记录。',
+      stale: '同步暂缓，暂无可拆分的官网模型记录。'
+    };
+    const message = state.goModels
+      ? messages[official?.status] || '暂时无法读取官网模型明细。'
+      : '正在读取官网用量…';
+    panel.append(el('p', 'note go-official-model-note', message));
+    return panel;
+  }
+
+  heading.append(el('span', 'go-detail-count', `${detail.models.length} 个模型`));
+  const syncStatus = official.status === 'stale' ? ' · 同步暂缓' : '';
+  panel.append(el('p', 'note go-official-model-note', `UTC 记录 ${detail.from} 至 ${detail.through}${syncStatus}`));
+  panel.append(el('p', 'note go-official-model-note', '输入、输出和缓存占各模型合计。模型合计占本表总量。'));
+  if (detail.missingTokens > 0) {
+    panel.append(el('p', 'note go-official-model-note',
+      `另有 ${detail.missingTokens.toLocaleString('zh-CN')} Token 缺少模型明细，仍计入官网累计。`));
+  }
+
+  const scroll = el('div', 'go-official-model-scroll');
+  scroll.tabIndex = 0;
+  scroll.setAttribute('role', 'region');
+  scroll.setAttribute('aria-label', accessibleTitle);
+  const table = el('table', 'go-official-model-table');
+  const head = el('thead');
+  const headers = el('tr');
+  const columns = ['模型', '未缓存输入', '输出', '缓存读写', '合计'];
+  for (const label of columns) {
+    const key = mixKeys[headers.childElementCount - 1];
+    const cell = el('th', key ? 'mix-key mix-' + key : '', label);
+    cell.scope = 'col';
+    headers.append(cell);
+  }
+  head.append(headers);
+
+  function createDetailRow(name, { input, output, cache, total }) {
+    const row = el('tr');
+    const model = el('th', 'go-model-name', name);
+    model.scope = 'row';
+    model.append(tokenMixBar({ input, output, cache, total }));
+    row.append(model);
+    const counts = [input, output, cache, total];
+    for (const [index, count] of counts.entries()) {
+      const denominator = index === counts.length - 1 ? detail.totalTokens : total;
+      const percent = detailPercent(count, denominator);
+      const cell = el('td');
+      const label = el('span', 'go-detail-label', columns[index + 1]);
+      if (mixKeys[index]) label.classList.add('mix-key', 'mix-' + mixKeys[index]);
+      label.setAttribute('aria-hidden', 'true');
+      cell.append(label, el('span', 'go-detail-value', count.toLocaleString('zh-CN')),
+        el('span', 'go-official-model-percent', percent));
+      row.append(cell);
+    }
+    return row;
+  }
+
+  const body = el('tbody');
+  const totals = { input: 0, output: 0, cache: 0, total: detail.totalTokens };
+  for (const model of detail.models) {
+    body.append(createDetailRow(model.model, model));
+    totals.input += model.input;
+    totals.output += model.output;
+    totals.cache += model.cache;
+  }
+  if (totals.total > 0) {
+    const mix = tokenMixSummary(totals);
+    summary.append(mix);
+    summary.setAttribute('aria-label', accessibleTitle + ' · ' + mix.title + ' · ' +
+      [...mix.querySelectorAll('.mix-key')].map(part => part.textContent).join('，'));
+  }
+  const foot = el('tfoot');
+  foot.append(createDetailRow('明细合计', totals));
+  table.append(head, body, foot);
+  scroll.append(table);
+  panel.append(scroll);
+  return panel;
+}
+
+function createGoModelCard(provider) {
+  const report = state.goModels;
+  const entry = goModelEntry(provider);
   let status = '';
   if (!report) status = '正在读取本机模型用量…';
   else if (entry?.status === 'ambiguous') status = '多个订阅共用同一路由，日志无法区分用量。';
@@ -2170,9 +2630,10 @@ function createGoModelCard(provider) {
   headingTitle.append(el('h4', 'go-model-heading', '模型用量排行'));
   // 沿用智谱额度小卡的动态模型数，计数覆盖已识别模型，列表保留前三。
   if (!status) headingTitle.append(el('span', 'tag go-model-count', `${entry.models.length} 个模型`));
-  shareHeading.append(headingTitle, el('span', 'go-model-scope', '本机累计 Token 占比'));
+  shareHeading.append(headingTitle, el('span', 'go-model-scope', '本机日志占比'));
   const allowanceNote = el('p', 'go-model-hint go-model-allowance-note', syncHint || '月额度暂无模型明细');
   card.append(shareHeading, allowanceNote);
+  if (!report || provider.status === 'unsubscribed') allowanceNote.hidden = true;
   if (cycleEnd) card.append(goEstimateImportButton(provider, '导入官网用量 CSV'));
   if (status) {
     card.append(el('p', 'go-model-hint', status));
@@ -2180,26 +2641,26 @@ function createGoModelCard(provider) {
   }
 
   const shares = el('ol', 'go-model-shares');
-  shares.setAttribute('aria-label', '按本机累计 Token 排列，最多三个模型');
+  shares.setAttribute('aria-label', '按本机可读日志的 Token 排列，最多三个模型');
   for (const { name, tokens, requests } of entry.models.slice(0, 3)) {
     const ratio = tokens / entry.totalTokens * 100;
     const requestCount = Number.isSafeInteger(requests) && requests > 0 ? ` · ${requests.toLocaleString('zh-CN')} 次请求` : '';
-    const amount = el('div', 'go-model-tokens', fmtTokens(tokens) + ' tokens' + requestCount);
+    const amount = el('div', 'go-model-tokens', fmtTokens(tokens) + ' Token' + requestCount);
     amount.title = tokens.toLocaleString('zh-CN') + ' tokens';
-    shares.append(createGoModelRow(name, ratio, '本订阅本机累计 Token', amount));
+    shares.append(createGoModelRow(name, ratio, '本订阅可读日志 Token', amount));
   }
   card.insertBefore(shares, allowanceNote);
-  if (entry.models.length > 3 || entry.unknownTokens > 0) {
-    card.insertBefore(el('p', 'go-model-hint', '占比按本订阅全部已记录 Token 计算'), allowanceNote);
-  }
-  if (report.partial) card.append(el('p', 'go-model-hint', '部分日志未能读取'));
+  const caption = `日志合计 ${fmtTokens(entry.totalTokens)} Token` + (report.partial ? ' · 部分日志未能读取' : '');
+  const source = el('p', 'go-model-hint go-log-note', caption);
+  source.title = `以本订阅可读日志中的全部 ${entry.totalTokens.toLocaleString('zh-CN')} Token 为分母，含未识别模型。日志与本机会话的覆盖范围可能不同。`;
+  card.insertBefore(source, allowanceNote);
   return card;
 }
 
 function createGoModelRow(name, ratio, scope, detail) {
   const row = el('li', 'go-model-row');
   const head = el('div', 'go-model-row-head');
-  const percent = ratio > 0 && ratio < 0.05 ? '<0.1%' : ratio.toFixed(1) + '%';
+  const percent = fmtShare(ratio);
   const share = el('span', 'go-model-percent', percent);
   share.title = `占${scope}的 ${percent}`;
   head.append(el('span', 'go-model-name', name), share);
@@ -2217,6 +2678,7 @@ function createGoModelRow(name, ratio, scope, detail) {
 function goEstimateImportButton(provider, label) {
   const button = el('button', 'go-estimate-import', label);
   button.type = 'button';
+  button.prepend(quotaIcon('Upload'));
   button.addEventListener('click', () => openGoEstimateDialog(provider));
   return button;
 }
@@ -2226,8 +2688,9 @@ function renderGoQuotaEstimate(card, provider, source, estimate, monthlyUsed, au
   card.dataset.estimateSource = automatic ? 'official' : 'csv';
   const head = el('div', 'go-model-section-head');
   const heading = el('div', 'go-model-heading-title');
-  heading.append(el('h4', 'go-model-heading', '占本期月总额度'), el('span', 'tag go-model-count', '估算'));
-  head.append(heading, el('span', 'go-model-scope', `${estimate.modelCount} 个模型`));
+  heading.append(el('h4', 'go-model-heading', '模型用量排行'),
+    el('span', 'tag go-model-count', `${estimate.modelCount} 个模型`));
+  head.append(heading, el('span', 'go-model-scope', '本期月额度占比 · 估算'));
   const shares = el('ol', 'go-model-shares');
   shares.setAttribute('aria-label', '按本期估算扣减降序排列，最多三个模型');
   for (const item of estimate.models) {
@@ -2366,21 +2829,37 @@ function createCard(provider) {
     const otherChannel = channels.find((channel) => channel.id === 'opencode-other');
     const subs = (opencodeChannel && opencodeChannel.subs) || [];
     const current = subs.find((item) => item.id === provider.subscription);
-    if (current) {
+    const totals = el('div', 'go-token-totals');
+    if (current?.tokens?.total != null) {
       const channelTotal = recordedGoTokens(opencodeChannel, otherChannel);
       const share = channelTotal ? (Number(current.tokens.total || 0) / channelTotal) * 100 : 0;
-      card.append(
-        el(
-          'div',
-          'note',
-          `本订阅 Token：${fmtTokens(current.tokens.total)} · 占 OpenCode Go 总计 ${share.toFixed(1)}% · 会话 ${current.sessions || 0} 个`
-        )
-      );
+      const info = `${current.sessions || 0} 个会话 · 占本机 Go ${fmtShare(share)}`;
+      totals.append(goTokenRow('本机累计 Token', current.tokens.total,
+        state.usageFailed ? info + ' · 上次数据' : info));
+    } else {
+      const hint = state.usageFailed ? '本机用量读取失败' : state.usage ? '暂无本机会话记录' : '正在读取…';
+      totals.append(goTokenRow('本机累计 Token', null, hint));
     }
+    totals.append(goOfficialTokensNote(provider));
+    card.append(totals);
   }
 
   if (provider.kind !== 'deepseek-platform' && provider.notes && provider.notes.length) {
-    for (const note of provider.notes) card.append(el('div', 'note', note));
+    for (const note of provider.notes) {
+      const placeholder = provider.kind === 'opencode-go' &&
+        /^(.+)窗口当前为 0%，上游返回的重置时间是占位值，已忽略$/.exec(note);
+      if (placeholder) {
+        const empty = [...card.querySelectorAll('.go-reset-empty')];
+        const matched = placeholder[1].split(' / ').map(label => empty.find(item => item.dataset.windowLabel === label));
+        if (matched.every(Boolean)) {
+          for (const item of matched) item.title = note;
+          continue;
+        }
+      }
+      const line = el('div', 'note', placeholder ? `${placeholder[1]}暂未提供有效重置时间` : note);
+      if (placeholder) line.title = note;
+      card.append(line);
+    }
   }
 
   const refreshError = provider.refreshError || (provider.refresh && provider.refresh.lastError) || null;
@@ -2399,24 +2878,223 @@ function createCard(provider) {
   }
 
   const foot = el('div', 'card-foot');
-  const time = el(
-    'span',
-    'muted',
-    provider.fetchedAt
-      ? `更新于 ${fmtAgo(provider.fetchedAt)}`
-      : provider.status === 'unconfigured'
-        ? '尚未配置'
-        : '尚未成功查询'
-  );
-  if (provider.fetchedAt) time.dataset.ago = provider.fetchedAt;
+  const time = el('span', 'muted');
+  if (provider.fetchedAt) {
+    time.textContent = `更新于 ${fmtAgo(provider.fetchedAt)}`;
+    time.dataset.ago = provider.fetchedAt;
+  } else if (provider.status === 'unsubscribed') {
+    time.textContent = `${provider.confirmedInactiveMonth} · 订阅状态由你确认`;
+  } else {
+    time.textContent = provider.status === 'unconfigured' ? '尚未配置' : '尚未成功查询';
+  }
   foot.append(time);
   if (provider.stale) foot.append(el('span', 'stale-tag', '显示的是上次成功数据'));
   card.append(foot);
   return card;
 }
 
+function shortGoName(name) {
+  return String(name || '').replace(/^opencode\s+go\s*[（(](.+)[）)]$/i, '$1').trim().replace(/^github$/i, 'GitHub');
+}
+
+const goSessionKey = 'qb-go-deck';
+try {
+  state.goSelection = sessionStorage.getItem(goSessionKey);
+} catch { /* 禁用存储时保留当前页选择 */ }
+
+function goTabHint(provider) {
+  const status = provider.stale && provider.status === 'ok' ? 'stale' : provider.status;
+  if (status !== 'ok') return statusChip(status).textContent;
+  const raw = provider.windows?.find(win => windowKindOf(win) === 'monthly')?.usedPercent;
+  const used = raw === '' ? null : clampQuotaPercent(raw);
+  return used === null ? '正常' : `本月剩余 ${fmtQuotaPercent(100 - used)}`;
+}
+
+function syncGoGlance() {
+  for (const row of document.querySelectorAll('.go-glance-row')) {
+    if (row.dataset.subscription === state.goSelection) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
+  }
+}
+
+// 同一时刻只有一张卡可交互。切换只改变可见性，不重复请求官网，也不重建明细。
+function selectGoAccount(deck, id, activation = 'restore') {
+  if (!deck) return;
+  const tabs = [...deck.querySelectorAll('.go-account-tab')];
+  const tab = tabs.find(button => button.dataset.subscription === id);
+  if (!tab) return;
+  const changed = state.goSelection !== id;
+  state.goSelection = id;
+  if (changed) {
+    try { sessionStorage.setItem(goSessionKey, id); } catch { /* 页内切换仍然可用 */ }
+  }
+  for (const item of tabs) {
+    item.setAttribute('aria-selected', String(item === tab));
+    item.tabIndex = item === tab ? 0 : -1;
+  }
+  for (const panel of deck.querySelectorAll('.go-quota-pair')) {
+    panel.hidden = panel.dataset.subscription !== id;
+    if (!panel.hidden && changed && activation !== 'restore' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      panel.animate?.([{ opacity: .75, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 155, easing: 'ease-out' });
+    }
+  }
+  deck.querySelector('.go-deck-position').textContent =
+    `${String(tabs.indexOf(tab) + 1).padStart(2, '0')} / ${String(tabs.length).padStart(2, '0')}`;
+  syncGoGlance();
+  if (activation === 'tab') tab.focus({ preventScroll: true });
+}
+
+function createGoDeck(providers, opened) {
+  const deck = el('section', 'go-deck');
+  deck.setAttribute('aria-labelledby', 'go-deck-title');
+  deck.dataset.depth = Math.min(providers.length, 3);
+  const head = el('header', 'go-deck-head');
+  const title = el('h2', 'go-deck-title');
+  title.id = 'go-deck-title';
+  const product = el('span', '', 'OpenCode ');
+  product.append(el('span', 'go-tier', 'Go'));
+  title.append(openCodeMark(), product);
+  const healthy = providers.filter(p => p.status === 'ok' && !p.stale).length;
+  const rail = el('div', 'go-deck-tabs');
+  rail.setAttribute('role', 'tablist');
+  rail.setAttribute('aria-label', '切换 OpenCode Go 账号');
+  const pager = el('div', 'go-deck-pager');
+  pager.hidden = providers.length < 2;
+  const position = el('span', 'go-deck-position');
+  position.setAttribute('aria-hidden', 'true');
+  function step(delta, activation = 'tab') {
+    const i = providers.findIndex(p => p.subscription === state.goSelection);
+    selectGoAccount(deck, providers[(i + delta + providers.length) % providers.length].subscription, activation);
+  }
+  function arrow(direction, label, icon) {
+    const button = el('button', 'go-deck-arrow');
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.append(quotaIcon(icon));
+    button.addEventListener('click', () => step(direction, 'arrow'));
+    return button;
+  }
+  pager.append(arrow(-1, '上一个订阅', 'ChevronLeft'), position, arrow(1, '下一个订阅', 'ChevronRight'));
+  head.append(title, el('span', 'go-deck-pattern'),
+    el('span', 'go-deck-count', `${providers.length} 个账号 · ${healthy} 个正常`), pager);
+  deck.append(head, rail);
+
+  for (const [index, provider] of providers.entries()) {
+    const id = provider.subscription;
+    const account = goAccount(provider);
+    const tab = el('button', 'go-account-tab');
+    tab.type = 'button';
+    tab.id = 'go-tab-' + index;
+    tab.dataset.subscription = id;
+    tab.dataset.account = account.kind;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', 'go-view-' + index);
+    const hint = goTabHint(provider);
+    tab.title = `${provider.name || id} · ${hint}`;
+    tab.append(goAccountMark(account.kind), el('span', 'go-tab-name', account.label),
+      el('span', 'go-tab-hint', hint));
+    tab.addEventListener('click', () => selectGoAccount(deck, id, 'tab'));
+    rail.append(tab);
+
+    const pair = el('div', 'go-quota-pair');
+    pair.id = 'go-view-' + index;
+    pair.tabIndex = 0;
+    pair.dataset.subscription = id;
+    pair.dataset.status = provider.status;
+    pair.dataset.account = account.kind;
+    pair.setAttribute('role', 'tabpanel');
+    pair.setAttribute('aria-labelledby', tab.id);
+    const card = createCard(provider);
+    pair.append(createGoIdentity(account, card), card, createGoModelCard(provider),
+      createGoOfficialModelDetails(provider, opened.has(id)));
+    deck.append(pair);
+  }
+  rail.addEventListener('keydown', event => {
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (event.key === 'ArrowRight') step(1);
+    else if (event.key === 'ArrowLeft') step(-1);
+    else if (event.key === 'Home') selectGoAccount(deck, providers[0].subscription, 'tab');
+    else if (event.key === 'End') selectGoAccount(deck, providers.at(-1).subscription, 'tab');
+    else return;
+    event.preventDefault();
+  });
+  return deck;
+}
+
+function renderGoGlance(providers, failed = false) {
+  const section = document.querySelector('#go-glance');
+  const rows = document.querySelector('#go-glance-rows');
+  const subs = providers.filter((item) => item.kind === 'opencode-go' && item.subscription);
+  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.subscription : null;
+  const windows = [['session', '5 小时'], ['weekly', '每周'], ['monthly', '每月']];
+  section.hidden = !subs.length;
+  rows.replaceChildren(...subs.map((provider) => {
+    const row = el('button', 'go-glance-grid go-glance-row');
+    row.type = 'button';
+    row.dataset.subscription = provider.subscription;
+    const name = provider.name || provider.subscription;
+    const account = goAccount(provider);
+    const caption = el('span', 'go-glance-name');
+    caption.append(goAccountMark(account.kind), el('span', '', account.label));
+    row.append(caption);
+    const label = [name];
+    let status = provider.status;
+    if (status === 'ok' && provider.stale) status = 'stale';
+    if (failed && status === 'ok') status = 'error';
+    if (status === 'ok') {
+      for (const [kind, title] of windows) {
+        const item = provider.windows?.find((win) => windowKindOf(win) === kind);
+        const used = item?.usedPercent === '' ? null : clampQuotaPercent(item?.usedPercent);
+        const remaining = used === null ? '—' : fmtQuotaPercent(100 - used);
+        row.append(el('span', levelClass(used), remaining));
+        label.push(`${title}${used === null ? '暂无数据' : '剩余 ' + remaining}`);
+      }
+    } else {
+      const chip = statusChip(status);
+      row.append(chip);
+      label.push(chip.textContent);
+    }
+    row.title = label.join(' · ');
+    row.setAttribute('aria-label', `查看 ${row.title}`);
+    row.addEventListener('click', () => {
+      navigateDashboard('quota');
+      const deck = cardsEl.querySelector('.go-deck');
+      selectGoAccount(deck, provider.subscription, 'tab');
+      deck?.scrollIntoView({ block: 'start' });
+    });
+    return row;
+  }));
+  syncGoGlance();
+  if (focused) [...rows.children].find((row) => row.dataset.subscription === focused)?.focus({ preventScroll: true });
+}
+
+// 模型明细异步到达或订阅重新排序时，保持视口上沿的卡片（或明细表）原位。
+function visibleGoAnchor() {
+  if (!window.scrollY || !cardsEl.clientWidth) return null;
+  const header = document.querySelector('.topbar');
+  const top = window.matchMedia('(max-width: 960px)').matches ? header.getBoundingClientRect().bottom : 0;
+  for (const pair of cardsEl.querySelectorAll('.go-quota-pair:not([hidden])')) {
+    const rect = pair.getBoundingClientRect();
+    if (rect.bottom <= top + 12 || rect.top > top + 42) continue;
+    const details = pair.querySelector('.go-official-model-details[open]');
+    const detailTop = details?.getBoundingClientRect().top;
+    const inDetails = details && detailTop <= top + 42;
+    return { id: pair.dataset.subscription, inDetails, y: inDetails ? detailTop : rect.top };
+  }
+  return null;
+}
+
 function render() {
-  cardsEl.replaceChildren();
+  const anchor = visibleGoAnchor();
+  const active = document.activeElement;
+  const focusedPair = active?.closest('.go-quota-pair');
+  const focusedTab = active?.matches('.go-account-tab');
+  const focusedArrow = active?.matches('.go-deck-arrow') ? active.getAttribute('aria-label') : null;
+  const openGoDetails = new Map(Array.from(cardsEl.querySelectorAll('.go-official-model-details[open]'),
+    (panel) => [panel.dataset.subscription, panel.querySelector('.go-official-model-scroll')?.scrollLeft || 0]));
+  const nextCards = document.createDocumentFragment();
   const providers = (state.data && state.data.providers) || [];
   const list = [...providers];
   const pendingIndex = list.findIndex(
@@ -2427,21 +3105,51 @@ function render() {
     [list[pendingIndex], list[platformIndex]] = [list[platformIndex], list[pendingIndex]];
   }
   if (!providers.length) {
-    cardsEl.append(el('div', 'skeleton', '还没有任何额度源，先在下方添加中转站，或在 DSH/Codex 里登录。'));
+    cardsEl.replaceChildren(el('div', 'skeleton', '还没有任何额度源，先在下方添加中转站，或在 DSH/Codex 里登录。'));
     return;
   }
-  for (const provider of list) {
-    const card = createCard(provider);
-    if (provider.kind === 'opencode-go' && provider.subscription) {
-      const pair = el('div', 'go-quota-pair');
-      pair.append(card, createGoModelCard(provider));
-      cardsEl.append(pair);
-    } else {
-      cardsEl.append(card);
+  const paired = provider => provider.kind === 'opencode-go' && provider.subscription;
+  const subscriptions = list.filter(paired);
+  const others = list.filter(p => !paired(p));
+  const deck = subscriptions.length ? createGoDeck(subscriptions, openGoDetails) : null;
+  if (deck) {
+    nextCards.append(deck);
+    if (others.length) nextCards.append(quotaSection('其他账户', `${others.length} 个账户`, 'WalletCards'));
+  }
+  for (const provider of others) nextCards.append(createCard(provider));
+  cardsEl.replaceChildren(nextCards);
+  if (deck) {
+    const selected = subscriptions.find(p => p.subscription === state.goSelection)
+      || subscriptions.find(p => p.status === 'ok' && !p.stale) || subscriptions[0];
+    selectGoAccount(deck, selected.subscription);
+    if (focusedTab || (focusedPair && focusedPair.dataset.subscription !== selected.subscription)) {
+      deck.querySelector('[aria-selected="true"]').focus({ preventScroll: true });
+    } else if (focusedArrow) {
+      [...deck.querySelectorAll('.go-deck-arrow')].find(button => button.getAttribute('aria-label') === focusedArrow)
+        ?.focus({ preventScroll: true });
     }
   }
+  renderGoTrends();
   renderAccountsSummary();
   updateTimers();
+  for (const pair of cardsEl.querySelectorAll('.go-quota-pair:not([hidden])')) {
+    const id = pair.dataset.subscription;
+    const offset = openGoDetails.get(id);
+    if (offset) {
+      const scroll = pair.querySelector('.go-official-model-scroll');
+      if (scroll) scroll.scrollLeft = offset;
+    }
+    if (focusedPair?.dataset.subscription === id) {
+      const selector = ['summary', '.go-official-model-scroll', '.go-estimate-import'].find((s) => active.matches(s));
+      const target = selector && pair.querySelector(selector);
+      (target || pair).focus({ preventScroll: true });
+    }
+    if (anchor?.id === id) {
+      const target = anchor.inDetails ? pair.querySelector('.go-official-model-details') : pair;
+      const delta = target.getBoundingClientRect().top - anchor.y;
+      if (Math.abs(delta) > 1) window.scrollBy({ top: delta, behavior: 'instant' });
+    }
+  }
 }
 
 const WINDOW_VISIBLE_LIMIT = 6;
@@ -2484,7 +3192,30 @@ function renderWindowGroup(group) {
   return row;
 }
 
+function renderGoWindow(group) {
+  const row = renderWindowGroup(group);
+  if (!['session', 'weekly', 'monthly'].includes(row.dataset.kind) || group.window.unlimited) return row;
+  const raw = group.window.usedPercent;
+  const used = raw === '' ? null : clampQuotaPercent(raw);
+  row.classList.add('go-meter');
+  row.querySelector('.wlabel').append('已用');
+  const meta = row.querySelector('.wmeta');
+  const usage = meta.querySelector('.window-usage') || el('span', 'window-usage');
+  usage.replaceChildren(el('strong', 'go-used', fmtQuotaPercent(used)),
+    el('span', 'go-left', used === null ? '剩余 —' : '剩余 ' + fmtQuotaPercent(100 - used)));
+  const timer = meta.querySelector('[data-reset]');
+  if (timer) meta.replaceChildren(usage, timer);
+  else {
+    meta.replaceChildren(usage);
+    const empty = el('span', 'go-reset-empty', '暂无重置时间');
+    empty.dataset.windowLabel = windowDisplayLabel(group.window);
+    row.append(empty);
+  }
+  return row;
+}
+
 function renderCardWindows(provider) {
+  if (provider.status === 'unsubscribed') return null;
   const windows = Array.isArray(provider.windows) ? provider.windows.filter(Boolean) : [];
   const groups = groupWindowsForDisplay(windows);
   const renderedKinds = [];
@@ -2494,11 +3225,11 @@ function renderCardWindows(provider) {
   const visible = expanded ? groups : groups.slice(0, WINDOW_VISIBLE_LIMIT);
   const hiddenCount = groups.length - visible.length;
   const body = el('div', 'card-body');
-  body.style.display = 'flex';
-  body.style.flexDirection = 'column';
-  body.style.gap = '12px';
+  if (provider.kind === 'opencode-go' && provider.subscription) body.classList.add('go-windows');
+  else body.style.gap = '12px';
   for (const group of visible) {
     if (group.window.key === 'balance') body.append(renderBalance(group.window, provider));
+    else if (provider.kind === 'opencode-go' && provider.subscription) body.append(renderGoWindow(group));
     else body.append(renderWindowGroup(group));
   }
   if (hiddenCount > 0 || expanded) {
@@ -2804,6 +3535,7 @@ export async function load(force = false) {
   try {
     const data = await api(`/api/quota${force ? '?refresh=1' : ''}`);
     state.data = data;
+    renderGoGlance(data.providers || []);
     state.nextAt = Date.now() + (data.refreshSeconds || 60) * 1000;
     updatedEl.textContent = `更新于 ${fmtClock(data.generatedAt)}`;
     hideBanner();
@@ -2812,6 +3544,7 @@ export async function load(force = false) {
     loadDaily(force);
     loadGoModelUsage(force);
   } catch (err) {
+    renderGoGlance(state.data?.providers || [], true);
     showBanner(`刷新失败：${err.message}`);
   } finally {
     setLoading(false);
@@ -3072,7 +3805,10 @@ async function loadConfig() {
     renderGoSubscriptions(
       (config.providers && config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || []
     );
-    if (state.data) renderAccountsSummary();
+    if (state.data) {
+      renderAccountsSummary();
+      renderGoTrends();
+    }
   } catch {
     /* 配置读取失败不影响主面板 */
   }
@@ -3321,6 +4057,10 @@ function renderGoSubscriptions(subscriptions) {
       cardAction('换 Key', async () => {
         const key = window.prompt(`粘贴「${sub.name}」的新 Go Key（oc_sk_…）`);
         if (!key || !key.trim()) return;
+        if (!GO_KEY_PATTERN.test(key.trim())) {
+          showBanner(GO_KEY_HINT);
+          return;
+        }
         try {
           await api(`/api/opencode-go/subscriptions/${encodeURIComponent(sub.id)}`, {
             method: 'PUT',
@@ -3488,6 +4228,11 @@ goForm.addEventListener('submit', async (event) => {
     goResult.textContent = '请填写 Go API Key（oc_sk_…）';
     return;
   }
+  if (!GO_KEY_PATTERN.test(key)) {
+    goResult.className = 'form-result err';
+    goResult.textContent = GO_KEY_HINT;
+    return;
+  }
   goResult.className = 'form-result';
   goResult.textContent = '添加中…';
   try {
@@ -3578,51 +4323,54 @@ if (DARK_QUERY && DARK_QUERY.addEventListener) {
 // ── 每日总用量（所有来源合并的柱状图）────────────────────────────
 const totalValueEl = document.querySelector('#total-value');
 const totalChartEl = document.querySelector('#total-chart');
-const totalNoteEl = document.querySelector('#total-note');
 const totalRangeLabelEl = document.querySelector('#total-range-label');
 const totalModeEl = document.querySelector('#total-mode');
 let totalMode = 'bar';
-// 总用量图自己的范围：30 天（默认，类似 Codex 的柱状图）/ 90 天 / 全部
+// 趋势与总览热力图独立筛选，共用一份每日归档。
 let totalRange = '30';
 const totalRangeEl = document.querySelector('#total-range');
 let totalChartInstance = null;
 
-function sourceStack() {
-  return [
-    { key: 'codexTokens', name: 'Codex', color: moduleColor('codex', '#c15f3c') },
-    { key: 'deepseekTokens', name: 'DeepSeek', color: moduleColor('deepseek', '#bb8a52') },
-    { key: 'opencodeTokens', name: 'OpenCode Go', color: moduleColor('opencode', '#7e8f6b') },
-    { key: 'opencodeOtherTokens', name: '其它路由', color: moduleColor('other', '#9c958c') }
-  ];
-}
+// 跟随容器宽度立即缩放，拖动窗口时不重复销毁和播放图表动画。
+new ResizeObserver(() => {
+  if (totalChartInstance && totalChartEl.clientWidth && totalChartEl.clientHeight) {
+    totalChartInstance.resize({ animation: { duration: 0 } });
+  }
+}).observe(totalChartEl);
+
+const TREND_KEYS = [
+  ['codexTokens', 'Codex', 'codex', '#c15f3c'],
+  ['deepseekTokens', 'DeepSeek', 'deepseek', '#bb8a52'],
+  ['opencodeTokens', 'OpenCode Go', 'opencode', '#7e8f6b'],
+  ['opencodeOtherTokens', '其它路由', 'other', '#9c958c']
+];
 
 function totalOf(entry) {
-  return sourceStack().reduce((sum, source) => sum + Number(entry[source.key] || 0), 0);
+  return TREND_KEYS.reduce((sum, [key]) => sum + Number(entry[key] || 0), 0);
 }
 
-/** 天数太多时按周聚合，避免柱子细到看不清。 */
-function bucketSeries(series) {
-  if (series.length <= 120) {
-    return series.map((entry) => ({
-      label: entry.date.slice(5),
-      date: entry.date,
-      values: sourceStack().map((source) => Number(entry[source.key] || 0)),
-      total: totalOf(entry)
-    }));
-  }
-  const buckets = new Map();
+function dateSpan(series) {
+  const from = series[0].date;
+  const to = series.at(-1).date;
+  return from === to ? from : `${from} 至 ${to}`;
+}
+
+// 周首尾可能被统计范围截断。悬停时只列出实际包含的自然日。
+function bucketSeries(series, sources, weekly) {
+  const buckets = [];
   for (const entry of series) {
-    const monday = mondayOf(entry.date);
-    if (!buckets.has(monday)) {
-      buckets.set(monday, { label: monday.slice(5), date: monday, values: sourceStack().map(() => 0), total: 0 });
+    const key = weekly ? mondayOf(entry.date) : entry.date;
+    if (buckets.at(-1)?.key !== key) {
+      buckets.push({ key, label: entry.date.slice(5), entries: [], values: sources.map(() => 0), total: 0 });
     }
-    const bucket = buckets.get(monday);
-    sourceStack().forEach((source, index) => {
+    const bucket = buckets.at(-1);
+    bucket.entries.push(entry);
+    sources.forEach((source, index) => {
       bucket.values[index] += Number(entry[source.key] || 0);
     });
     bucket.total += totalOf(entry);
   }
-  return [...buckets.values()];
+  return buckets;
 }
 
 function disposeTotalChart() {
@@ -3633,23 +4381,59 @@ function disposeTotalChart() {
 
 function renderTotalChart(data) {
   if (!totalChartEl || totalChartEl.closest('#total').hidden) return;
-  const series = historySeries(data, totalRange);
   disposeTotalChart();
-  if (!series.length) {
-    if (totalValueEl) totalValueEl.textContent = '—';
-    if (totalRangeLabelEl) totalRangeLabelEl.textContent = '此时段暂无用量记录';
+  const stats = document.querySelector('#period-stats');
+  const legendEl = document.querySelector('#total-legend');
+  const barButton = totalModeEl.querySelector('[data-tmode="bar"]');
+  const waiting = !data || (totalRange === 'all' && data.days !== 3650 && data.history?.firstDate < data.series?.[0]?.date);
+  const series = waiting ? [] : historySeries(data, totalRange);
+  const weekly = series.length > 120;
+  barButton.textContent = weekly ? '每周' : '每天';
+  stats.replaceChildren();
+  legendEl.replaceChildren();
+  const dailyTotals = series.map(totalOf);
+  const grandTotal = dailyTotals.reduce((sum, value) => sum + value, 0);
+  totalChartEl.hidden = !grandTotal;
+  if (!grandTotal) {
+    const message = state.dailyFailed ? '每日归档读取失败' : waiting ? '正在读取每日归档…' : '此时段暂无用量记录';
+    totalValueEl.textContent = '—';
+    totalValueEl.removeAttribute('title');
+    totalRangeLabelEl.textContent = message;
+    if (shareScope === 'period') showEmptyShare(message);
     return;
   }
-  const buckets = bucketSeries(series);
-  const grandTotal = series.reduce((sum, entry) => sum + totalOf(entry), 0);
-  if (totalValueEl) totalValueEl.textContent = fmtTokens(grandTotal);
+
+  const theme = echartsTheme();
+  const sources = TREND_KEYS.map(([key, name, channel, fallback]) => ({
+    key, name, color: moduleColor(channel, fallback),
+    value: series.reduce((sum, entry) => sum + Number(entry[key] || 0), 0)
+  }));
+  const peak = Math.max(...dailyTotals);
+  const peakDate = series[dailyTotals.indexOf(peak)].date;
+  const span = dateSpan(series);
+  const stale = data.codexStale?.length ? ' · 含 Codex 历史快照' : '';
+  const freshness = state.dailyFailed ? ' · 更新失败，沿用上次数据' : '';
+  totalValueEl.textContent = fmtTokens(grandTotal);
+  totalValueEl.title = `${grandTotal.toLocaleString('zh-CN')} tokens`;
+  totalRangeLabelEl.textContent = `${span} · ${series.length} 天${stale}${freshness}`;
+  stats.append(
+    recordedStat('日均', grandTotal / series.length, `按 ${series.length} 个自然日计算，含未记录日`),
+    recordedStat(`单日峰值 · ${peakDate.slice(5)}`, peak, peakDate)
+  );
+  if (shareScope === 'period') {
+    const scope = totalRange === 'all' ? '全部归档，含本机估算' : '每日归档，含本机估算';
+    renderUsageShare(sources, grandTotal, `${span}（UTC+8）· ${scope}${freshness}`);
+  }
+
+  const buckets = bucketSeries(series, sources, weekly);
+  const avgName = weekly ? '7 周均线' : '7 日均线';
 
   let running = 0;
   const cumulative = buckets.map((bucket) => {
     running += bucket.total;
     return running;
   });
-  // 7 日移动平均：让波动更有轮廓
+  // 使用当前图表的时间单位计算移动平均。
   const totals = buckets.map((bucket) => bucket.total);
   const average = totals.map((_, index) => {
     const from = Math.max(0, index - 6);
@@ -3657,40 +4441,30 @@ function renderTotalChart(data) {
     return Math.round(slice.reduce((sum, value) => sum + value, 0) / slice.length);
   });
 
-  if (totalRangeLabelEl) {
-    const rangeText = totalRange === 'all' ? '全部历史' : `近 ${totalRange} 天`;
-    const stale = Array.isArray(data.codexStale) && data.codexStale.length ? ' · 含 Codex 历史快照' : '';
-    totalRangeLabelEl.textContent = `${rangeText} · ${series.length} 天${stale}`;
-  }
-
-  // 图例：色点 + 名称（+ 均线）
-  const legendEl = document.querySelector('#total-legend');
-  if (legendEl) {
-    legendEl.replaceChildren();
-    const items = totalMode === 'cum'
-      ? [{ name: '累计', color: '#c96442' }]
-      : [...sourceStack().map((item) => ({ name: item.name, color: item.color })), { name: '7 日均线', color: '#9a9386', dashed: true }];
-    for (const item of items) {
-      const chip = el('span', 'tl-item');
-      const dot = el('i', 'tl-chip' + (item.dashed ? ' tl-chip-line' : ''));
-      dot.style.background = item.color;
-      chip.append(dot, document.createTextNode(item.name));
-      legendEl.append(chip);
-    }
+  const items = totalMode === 'cum'
+    ? [{ name: '累计', color: theme.accent }]
+    : [...sources.filter((item) => item.value > 0), { name: avgName, color: theme.label, dashed: true }];
+  for (const item of items) {
+    const chip = el('span', 'tl-item');
+    const dot = el('i', 'tl-chip' + (item.dashed ? ' tl-chip-line' : ''));
+    dot.style.background = item.color;
+    chip.append(dot, document.createTextNode(item.name));
+    legendEl.append(chip);
   }
 
   const echarts = echartsLib();
   if (!echarts) return;
   totalChartInstance = echarts.init(totalChartEl, null, { renderer: 'canvas' });
-  const theme = echartsTheme();
   const baseOption = {
+    animation: theme.animate,
     animationDuration: 320,
     animationEasing: 'cubicOut',
     backgroundColor: 'transparent',
-    grid: { left: 48, right: 14, top: 16, bottom: 26 },
+    grid: { left: 58, right: 14, top: 16, bottom: 26 },
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(31,30,29,0.045)' } },
+      confine: true,
+      axisPointer: { type: 'shadow', shadowStyle: { color: theme.empty } },
       backgroundColor: theme.tipBg,
       borderColor: theme.tipBorder,
       borderWidth: 1,
@@ -3702,14 +4476,15 @@ function renderTotalChart(data) {
         const index = params[0].dataIndex;
         const bucket = buckets[index];
         if (!bucket) return '';
+        const dates = escapeHtml(dateSpan(bucket.entries));
         if (totalMode === 'cum') {
-          return `<b>${bucket.date}</b><br/>累计 <b>${fmtTokens(cumulative[index])}</b> tokens`;
+          return `<b>${dates}</b><br/>累计 <b>${fmtTokens(cumulative[index])}</b> tokens`;
         }
-        const lines = sourceStack()
+        const lines = sources
           .map((source, i) => (bucket.values[i] > 0 ? `<span style="display:flex;justify-content:space-between;gap:16px"><span style="opacity:.72">${source.name}</span><b>${fmtTokens(bucket.values[i])}</b></span>` : null))
           .filter(Boolean)
           .join('');
-        return `<div style="min-width:150px"><b>${bucket.date}</b>${lines ? '<div style="margin-top:4px">' + lines + '</div>' : ''}<div style="margin-top:5px;padding-top:5px;border-top:1px solid rgba(128,128,128,.22);display:flex;justify-content:space-between;gap:16px"><span style="opacity:.72">合计</span><b>${fmtTokens(bucket.total)}</b></div></div>`;
+        return `<div style="min-width:150px"><b>${dates}</b>${lines ? '<div style="margin-top:4px">' + lines + '</div>' : ''}<div style="margin-top:5px;padding-top:5px;border-top:1px solid rgba(128,128,128,.22);display:flex;justify-content:space-between;gap:16px"><span style="opacity:.72">合计</span><b>${fmtTokens(bucket.total)}</b></div></div>`;
       }
     },
     xAxis: {
@@ -3724,12 +4499,12 @@ function renderTotalChart(data) {
       splitNumber: 4,
       axisLine: { show: false },
       axisTick: { show: false },
-      splitLine: { lineStyle: { color: theme.gap, type: 'dashed', width: 1 } },
+      splitLine: { lineStyle: { color: theme.tipBorder, type: 'dashed', width: 1 } },
       axisLabel: {
         color: theme.label,
         fontSize: 10.5,
         margin: 10,
-        formatter: (value) => (value >= 1e8 ? (value / 1e8).toFixed(1) + ' 亿' : value >= 1e6 ? (value / 1e6).toFixed(0) + ' M' : value)
+        formatter: (value) => value >= 1e8 ? +(value / 1e8).toFixed(2) + ' 亿' : value >= 1e4 ? +(value / 1e4).toFixed(1) + ' 万' : value
       }
     }
   };
@@ -3743,11 +4518,12 @@ function renderTotalChart(data) {
         smooth: 0.35,
         showSymbol: false,
         data: cumulative,
-        lineStyle: { width: 2, color: '#c96442' },
+        lineStyle: { width: 2, color: theme.accent },
         areaStyle: {
+          opacity: 0.2,
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(201,100,66,0.22)' },
-            { offset: 1, color: 'rgba(201,100,66,0.01)' }
+            { offset: 0, color: theme.accent },
+            { offset: 1, color: 'transparent' }
           ])
         }
       }]
@@ -3756,23 +4532,23 @@ function renderTotalChart(data) {
     totalChartInstance.setOption({
       ...baseOption,
       series: [
-        ...sourceStack().map((source, index) => ({
+        ...sources.map((source, index) => ({
           name: source.name,
           type: 'bar',
           stack: 'total',
-          barMaxWidth: 11,
+          barMaxWidth: series.length <= 31 ? 24 : 11,
           barCategoryGap: '42%',
           data: buckets.map((bucket) => bucket.values[index]),
           itemStyle: { color: source.color, borderRadius: [3, 3, 0, 0] },
           emphasis: { focus: 'series' }
         })),
         {
-          name: '7 日均线',
+          name: avgName,
           type: 'line',
           smooth: 0.4,
           symbol: 'none',
           data: average,
-          lineStyle: { width: 1.5, color: '#9a9386', type: [4, 4], opacity: 0.9 },
+          lineStyle: { width: 1.5, color: theme.label, type: [4, 4], opacity: 0.9 },
           z: 6
         }
       ]
@@ -3782,20 +4558,24 @@ function renderTotalChart(data) {
 
 totalRangeEl?.addEventListener('change', () => {
   totalRange = totalRangeEl.value;
-  if (totalRange === 'all' && state.dailyData?.days !== 3650) loadDaily();
-  else if (state.dailyData) renderTotalChart(state.dailyData);
+  renderTotalChart(state.dailyData);
+  if ((totalRange === 'all' && state.dailyData?.days !== 3650) || !state.dailyData) loadDaily();
 });
+
+function setTotalMode(mode) {
+  totalMode = mode;
+  totalModeEl.querySelectorAll('button').forEach((item) => {
+    const active = item.dataset.tmode === mode;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', String(active));
+  });
+}
 
 if (totalModeEl) {
   totalModeEl.addEventListener('click', (event) => {
     const btn = event.target.closest('button[data-tmode]');
     if (!btn) return;
-    totalMode = btn.dataset.tmode;
-    totalModeEl.querySelectorAll('button').forEach((item) => {
-      const active = item === btn;
-      item.classList.toggle('active', active);
-      item.setAttribute('aria-selected', active ? 'true' : 'false');
-    });
+    setTotalMode(btn.dataset.tmode);
     if (state.dailyData) renderTotalChart(state.dailyData);
   });
 }
@@ -3890,7 +4670,7 @@ let resizeTimer = null;
 window.addEventListener('resize', () => {
   if (resizeTimer) clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    if (state.dailyData) renderActiveHistoryView(state.dailyData);
+    if (state.dailyData) renderDaily(state.dailyData);
   }, 200);
 });
 
@@ -3968,6 +4748,7 @@ function initDashboardSidebar() {
       syncHeaderOffset();
       if ((entry === overview || entry === trend) && state.usage) renderUsage(state.usage);
       if (state.dailyData) renderActiveHistoryView(state.dailyData);
+      else if (entry === trend) renderTotalChart(null);
     }
     if (sourcePanel) {
       sourcePanel.open = true;

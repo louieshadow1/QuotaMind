@@ -6,6 +6,7 @@ $appFiles = @(
   'server.mjs', 'start.ps1', 'package.json', 'LICENSE', 'SECURITY.md',
   'lib/adapters.mjs', 'lib/codex-device-login.mjs', 'lib/codex-oauth.mjs', 'lib/codex.mjs',
   'lib/config.mjs', 'lib/daily-history.mjs', 'lib/file-lock.mjs', 'lib/go-official-estimate.mjs',
+  'lib/go-official-tokens.mjs', 'lib/opencode-key.mjs', 'lib/proxy.mjs',
   'lib/opencode-model-service.mjs', 'lib/opencode-model-usage.mjs', 'lib/plan.mjs', 'lib/theme.mjs', 'lib/usage.mjs',
   'public/app.js', 'public/go-model-limits.json', 'public/go-quota-estimate.js',
   'public/icon.ico', 'public/index.html', 'public/style.css', 'public/theme-boot.js',

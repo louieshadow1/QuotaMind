@@ -8,7 +8,7 @@ function utcDay(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
 }
 
-function csvDay(value) {
+export function csvDay(value) {
   const text = value?.trim();
   const slashDate = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(text);
   const day = slashDate
@@ -80,7 +80,7 @@ export function buildGoQuotaEstimate(report, cycleEnd) {
   return { through: report.through, modelCount: totals.size, models };
 }
 
-function* csvRecords(source) {
+export function* csvRecords(source) {
   let record = [];
   let cell = '';
   let quoted = false;
