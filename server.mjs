@@ -1590,7 +1590,7 @@ export async function createApp({ dataDir, env = process.env } = {}) {
       if (req.method === 'GET' && pathname.startsWith('/api/')) {
         assertSameOriginRequest(req, req.headers.host);
       }
-      if (await dispatchCodexDeviceLogin({ req, res, method: req.method, pathname, url, store })) return;
+      if (await dispatchCodexDeviceLogin({ req, res, method: req.method, pathname, url, store, env })) return;
 
       if (pathname === '/api/version' && req.method === 'GET') {
         // 前端用它检测「页面里的代码是不是旧版本」，变了就自动 reload，免得改了样式/逻辑却看不到

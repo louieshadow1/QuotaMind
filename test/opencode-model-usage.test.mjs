@@ -126,6 +126,27 @@ test('Go 模型用量保留早期有效帧，跳过坏行和消息 ID 冲突', {
   });
 });
 
+test('Go 多帧日志跳过元数据，截断的校验和补齐前不计入末帧', { skip: !zstdAvailable }, async (t) => {
+  const home = await fakeHome(t);
+  const metadata = Buffer.from([0x50, 0x2a, 0x4d, 0x18, 2, 0, 0, 0, 1, 2]);
+  const last = zlib.zstdCompressSync(Buffer.from(message({ id: 3, tokens: 50 })), {
+    params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 }
+  });
+  const file = await writeJournal(home, 'incomplete', Buffer.concat([
+    frame(message({ id: 1, tokens: 5 })),
+    metadata,
+    frame(message({ id: 2, tokens: 15 }).replace('合成消息', '文'.repeat(50000))),
+    last.subarray(0, -1)
+  ]));
+  const before = await collectOpencodeModelUsage({ home });
+  assert.equal(before.partial, true);
+  assert.equal(before.providers[0]?.totalTokens, 20);
+  await fs.appendFile(file, last.subarray(-1));
+  const after = await collectOpencodeModelUsage({ home });
+  assert.equal(after.partial, false);
+  assert.equal(after.providers[0]?.totalTokens, 70);
+});
+
 test('Go 模型用量缓存能察觉追加、替换和删除', { skip: !zstdAvailable }, async (t) => {
   const home = await fakeHome(t);
   const file = await writeJournal(home, 'changing', frame(message({ id: 1, tokens: 15 })));
