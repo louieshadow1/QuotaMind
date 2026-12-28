@@ -1,42 +1,41 @@
 <h1 align="center">QuotaMind · 额度一念</h1>
 
-<p align="center">
-  Your AI quotas, together in one place.<br>
-  A local dashboard for checking what is left and looking back at what you have used.
-</p>
+<p align="center">Check your AI quotas, daily usage and history on your own computer.</p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · English
-  &nbsp; | &nbsp; <a href="https://github.com/louieshadow1/QuotaMind/releases/latest"><strong>Download for Windows</strong></a>
-  &nbsp; · &nbsp; <a href="#run-from-source">Run from source</a>
+  <a href="README.md">简体中文</a> · English &nbsp;|&nbsp;
+  <a href="#whats-new"><strong>What's new</strong></a> ·
+  <a href="#run-from-source">Run from source</a> ·
+  <a href="https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2">Windows v1.9.2</a>
 </p>
 
-![QuotaMind: AI usage in one place](docs/media/quotamind-cover.png)
+![QuotaMind usage overview](docs/media/quotamind-cover.png)
 
-<p align="center"><sub>Interface preview · account details hidden · numbers are simulated</sub></p>
+## What's new
 
-Using several AI services often means opening several sites just to see what is left. QuotaMind brings available quota, balance and usage information from Codex, OpenCode Go, DeepSeek and compatible relay services into a page on your own computer.
+**QuotaMind now counts Google Antigravity and Gemini web usage separately.** If you switch the orchestrator model mid-conversation, each recorded request follows its actual route.
 
-- **Check what is left.** See available balances, quota windows and reset times. When a query fails, a dated historical snapshot may be shown.
-- **See your activity.** Explore daily trends and a usage heatmap, with filters for available sources, accounts or subscriptions.
-- **Keep a record.** The app periodically attempts to archive collected daily data and can import CSV or JSON history. Keep a separate backup of important records.
-- **Start with one source.** Add only what you use; the rest can wait.
+| Where you work | What QuotaMind counts |
+| --- | --- |
+| **Antigravity orchestrator** | Requests and tokens for native models, Codex and OpenCode Go. Identified external routes are excluded from native usage to avoid double counting. |
+| **Antigravity client** | Local requests and tokens by account and model, plus the remaining five-hour and seven-day quotas for each available pool. |
+| **Gemini on the web** | Conversations, Deep Research runs and images per Google account. Local token estimates and the quota reported by Google appear separately. |
 
-Available fields depend on each service and your setup. Official responses, local logs, estimates and historical snapshots have different meanings. QuotaMind is for personal reference and is not a replacement for an official bill.
+For example, make four requests in one conversation, switching from native to Codex, then OpenCode Go and back to native. With four complete records, the breakdown is **2 native, 1 Codex and 1 OpenCode Go**. Open **总览 → 反重力分账与核对** to review the routes.
 
-[▶ Watch the 17-second introduction](docs/media/quotamind-demo-17s.mp4) · The video uses simulated data and Chinese narration.
+> These features are on `main`. [Run from source](#run-from-source) and enable the two sources under **管理 → 来源设置**. The [Windows v1.9.2 installer](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2) predates this update.
 
-## On the main branch
+[Setup and counting rules (Chinese)](docs/usage.md#35-google-antigravity) · [Changelog](CHANGELOG.md) · [17-second introduction](docs/media/quotamind-demo-17s.mp4)
 
-Check today's usage, the last seven days and the current month on the overview. Select an OpenCode Go subscription in the sidebar to see its remaining quota, estimated monthly shares and a breakdown of input, output and cached tokens. When Codex is offline, the dashboard identifies totals recovered from local records.
+## Everyday use
 
-These changes are available from source. The Windows download still matches the [v1.9.2 tag](https://github.com/louieshadow1/QuotaMind/tree/v1.9.2).
+Compare today, the last seven days and this month across services. Filter trends by source, account or subscription. Expand an OpenCode Go card to check input, output and cached tokens by model. QuotaMind periodically archives daily totals while running and can import CSV or JSON history.
 
 ## Get started
 
 ### Windows
 
-Download [the latest Windows x64 installer](https://github.com/louieshadow1/QuotaMind/releases/latest), quit any older running version, and open `QuotaMind-Setup.exe`. Once installed, launch **额度一念** from the Start menu. Node.js is included.
+Download [the Windows x64 installer for v1.9.2](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2), quit any older running version, and open `QuotaMind-Setup.exe`. Once installed, launch **额度一念** from the Start menu. Node.js is included.
 
 To upgrade in place, select the folder where you already run QuotaMind. Choose **Yes** for the default `%LOCALAPPDATA%\quota-board` folder or **No** to select your own folder. Existing accounts, settings and usage history stay with that installation.
 
@@ -44,7 +43,7 @@ The [v1.9.2 release](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9
 
 ### Run from source
 
-Install Node.js 20 or newer, then run:
+Install Node.js 20 or newer. We recommend Node.js 24 for the built-in `node:sqlite` module used to read local Antigravity sessions. Run these commands in a terminal.
 
 ```bash
 git clone https://github.com/louieshadow1/QuotaMind.git quota-board
@@ -62,6 +61,8 @@ macOS and Linux support running from source; automated tests have run on all thr
 
 | Source | What you can see | Setup |
 | --- | --- | --- |
+| Google Antigravity | Client requests, tokens, routes and quota pools. | Needs readable local sessions for usage and `agy usage` or compatible local samples for quotas. |
+| Gemini web | Counts and token estimates by Google account, plus quota snapshots. | Enter counts manually or use the optional userscript. |
 | Codex / ChatGPT | Available account quota windows, reset times and usage; multiple accounts supported. | Can read a local Codex login or use added accounts. Results depend on login, network and service interfaces. |
 | OpenCode Go | Quota windows for configured subscriptions. | Requires a Go API key. Per-subscription local DeepSeek Harness usage also needs matching route IDs and readable logs. |
 | DeepSeek platform | Available balance, cumulative spending and usage. | Requires the relevant platform login; available data and interfaces may change. |
@@ -94,6 +95,8 @@ Yes. Open the “说明” (Help) panel near the bottom of the page and choose t
 </details>
 
 ## Privacy and data
+
+Keep the optional Gemini userscript private. It contains the sync token for your local installation.
 
 The service listens on `127.0.0.1` by default. Configuration, tokens and login snapshots may be stored in the local `data/` directory, and other programs with access to those files may be able to read them. When checking a quota, the app sends the required credentials to the provider or relay you configured. Choose trusted endpoints and never share your real `data/` folder, credentials or logs.
 

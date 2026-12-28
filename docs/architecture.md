@@ -8,6 +8,8 @@
 - `lib/opencode-key.mjs` 校验订阅密钥格式。`lib/proxy.mjs` 处理代理选择和直连列表。
 - `lib/go-official-estimate.mjs` 复用每条订阅的工作区导出，按续订账期估算月额度构成。`lib/go-official-tokens.mjs` 另按 UTC 日期合并模型 Token，保留滚动导出范围外的既有记录。
 - `lib/codex.mjs`、`lib/usage.mjs`、`lib/daily-history.mjs`：账户识别、日志统计、历史合并和导入。
+- `lib/antigravity.mjs` 读取反重力客户端额度及会话用量。`lib/antigravity-routes.mjs` 按实际模型路由去重，`lib/byom-bindings.mjs` 处理订阅匹配。
+- `lib/gemini-web.mjs` 按账号记录网页次数和估算 Token。`lib/gemini-official.mjs` 单独处理官网额度快照。
 - `public/`：原生 HTML、CSS、JavaScript 和本地第三方前端资源。
 - `data/`：运行时生成的配置、凭据和历史，不属于发布源码。
 
