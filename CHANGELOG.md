@@ -1,14 +1,18 @@
 # 更新日志
 
-## [Linux x64 预发布版 · 2026-12-28](https://github.com/louieshadow1/QuotaMind/releases/tag/linux-x64-preview-20261228)
+## [1.10.0 · 2026-12-28](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)
 
+[Windows x64 安装包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Setup.exe) · [Linux x64 便携包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Linux-x64.tar.gz) · [SHA-256 校验清单](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/SHA256SUMS.txt)
+
+### 桌面版
+
+- Windows x64 安装包和 Linux x64 便携包采用同一版本源码。两端都支持反重力编排器模型路由计数和 Gemini 网页版独立统计。
 - 新增 Linux x64 便携包和桌面启动器，随包提供 Node.js 24.24.0。重复启动可复用面板，端口冲突时自动选择空闲端口。桌面模式使用独立配置，首次打开默认显示本地用量。[使用说明](packaging/linux/README.md) · [Debian 13 实测](packaging/linux/TESTING.md)
 - 修复关闭 Codex 后仍查询账号、Gemini 网页版备用账号用量显示为零及侧栏标题换行的问题。
 
-## 其他主分支更新（未发 Windows 安装版）
+### 用量统计与账户
 
 - 新增中英文离线演示，可用示例数据体验模型路由计数、网页记账、每日用量和额度重置窗口。[下载演示](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip) · [功能图集](docs/gallery.md)
-
 - 支持 Google Antigravity（谷歌反重力）编排器模型路由计数。在同一段会话里更换模型，原生、Codex 和 OpenCode Go 的请求与 Token 按实际路由分开统计，外部路由不重复计入原生。
 - 新增反重力客户端用量统计。可按账号、模型查看本机请求次数和 Token，并核对 5 小时及 7 天额度池。
 - 新增 Gemini 网页版独立计数。可按 Google 账号补记对话、Deep Research 和图像生成次数，也可选择脚本同步。估算 Token 与官网余量分开显示。
