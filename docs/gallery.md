@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [English](../README.en.md) · [下载离线演示 / Download offline demo](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip)
 
+[实机截图](../README.md#实机界面) · [App screenshots](../README.en.md#screenshots) · [仓库封面 / Social preview](media/quotamind-social.jpg) · [路由图解 / Routing example](media/quotamind-cover.png)
+
 以下四张图按石墨灰主题设计，界面经过简化，数字均为示例。点击图片查看大图。
 
 These illustrations use sample data. Open an image to zoom in.

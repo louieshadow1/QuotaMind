@@ -9,11 +9,14 @@
   <a href="#windows-安装版"><strong>Windows x64</strong></a> ·
   <a href="#linux-桌面启动"><strong>Linux x64</strong></a> ·
   <a href="#从源码运行">源码启动</a> ·
+  <a href="#实机界面">实机截图</a> ·
   <a href="docs/gallery.md">看功能图</a> ·
   <a href="docs/usage.md">使用手册</a>
 </p>
 
-[![反重力编排器切换模型后，原生 2 次、Codex 与 OpenCode Go 各 1 次。Gemini 网页版另计。](docs/media/quotamind-cover.png)](docs/gallery.md)
+[![额度一念实机总览。左侧是各账号的剩余额度，右侧对比五个来源的 Token 用量。](docs/media/quotamind-live-overview.png)](docs/media/quotamind-live-overview.png)
+
+<p align="center">Windows 实机截图 · 账号与用量均为示例 · <a href="#实机界面">看分账、趋势和小窗</a></p>
 
 **先试一次。** [下载演示 ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip)，解压后用浏览器打开 `QuotaMind-demo.html`。点一下 Codex，客户端从 4 次变成 5 次。再点 Deep Research，只有 Gemini 网页端的研报次数会增加。演示可离线使用，支持中英文，无需账号、密钥或 Node.js。[查看演示源码](docs/demo.html)
 
@@ -33,6 +36,35 @@
 四条记录齐全时合计四次。已识别的外部路由会从原生用量中扣除。在「总览 → 反重力分账与核对」查看每条路由的请求数和 Token。[了解识别规则](docs/usage.md#35-google-antigravity)
 
 **Gemini 网页版单独记账。** 按 Google 账号分别记录对话、Deep Research 和图像生成次数。网页 Token 为本机估算，官网余量另列。[手动补记或启用同步](docs/usage.md#36-gemini-网页版)
+
+## 实机界面
+
+以下截图来自在 Windows 上运行的 **QuotaMind v1.10.0**。账号、额度和用量均为演示数据。点击图片可查看原图。
+
+**反重力和 Gemini 网页版各用了多少？** 在「管理 → 账户额度」里，左边看反重力的两个算力池，右边看 Gemini 官网余量和本地记录的对话、研报、图像次数。
+
+[![反重力的 5 小时和 7 天额度，与 Gemini 网页版官网余量和本地计数并排展示](docs/media/quotamind-live-google.png)](docs/media/quotamind-live-google.png)
+
+**换了编排器模型，请求算在哪儿？** 展开「总览 → 反重力分账与核对」。图中 36 次走 Codex，24 次走 OpenCode Go，338 次走反重力原生。下方可以核对 Go 用量归到了哪个订阅。
+
+[![反重力按 Codex、OpenCode Go 和原生路由分列请求次数与 Token，下方按订阅核对合计](docs/media/quotamind-live-routes.png)](docs/media/quotamind-live-routes.png)
+
+**哪天用得最多？** 「用量趋势」里的柱状图按来源拆分每日用量，虚线是 7 日均线。下方环形图可以在所选时段和累计用量之间切换。
+
+[![近 30 天每日用量、7 日均线和五个来源的用量占比](docs/media/quotamind-live-trends.png)](docs/media/quotamind-live-trends.png)
+
+<details>
+<summary><strong>展开查看 OpenCode Go 多订阅和独立额度小窗</strong></summary>
+
+在「管理 → 账户额度」切换订阅，分别看 5 小时、每周和每月的剩余额度、重置时间及模型用量排行。
+
+[![两个 OpenCode Go 订阅、三种额度窗口和模型用量排行](docs/media/quotamind-live-quota.png)](docs/media/quotamind-live-quota.png)
+
+点击侧栏底部的小窗按钮，把常用账号的余量和下次重置时间留在桌面上。
+
+<p align="center"><a href="docs/media/quotamind-live-widget.png"><img src="docs/media/quotamind-live-widget.png" alt="独立额度小窗显示 Codex、OpenCode Go、反重力和 Gemini 网页版的余量" width="330"></a></p>
+
+</details>
 
 ## 从源码运行
 

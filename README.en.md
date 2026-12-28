@@ -9,11 +9,14 @@
   <a href="#windows-installer"><strong>Windows x64</strong></a> ·
   <a href="#linux-desktop"><strong>Linux x64</strong></a> ·
   <a href="#run-from-source">Run from source</a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#supported-sources">Supported sources</a> ·
   <a href="#privacy-and-data">Privacy</a>
 </p>
 
-[![Interactive QuotaMind demo showing four Antigravity requests across three routes, with separate Gemini web activity.](docs/media/quotamind-demo-en.jpg)](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip)
+[![QuotaMind on Windows shows remaining quotas in the sidebar and token usage across five sources in the dashboard.](docs/media/quotamind-live-overview.png)](docs/media/quotamind-live-overview.png)
+
+<p align="center">Windows screenshot with sample accounts and usage · <a href="#screenshots">See routing, trends and the widget</a></p>
 
 **Try it without an account.** [Download the demo ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip), unzip it and open `QuotaMind-demo.html` in a browser. Click Codex to take the client total from four requests to five. Now click Deep Research. Only the Gemini web counter moves. This bilingual demo uses sample data, works offline and needs no API key or Node.js. [Inspect the HTML](docs/demo.html).
 
@@ -33,6 +36,35 @@
 With all four records available, you see four requests in total. Open **总览 → 反重力分账与核对** (Overview → Antigravity breakdown) to check token counts by route.
 
 **Gemini web has a separate ledger.** Track prompts, Deep Research runs and generated images by Google account. The dashboard distinguishes local token estimates from the quota reported by Google.
+
+## Screenshots
+
+These captures show **QuotaMind v1.10.0** running on Windows with sample accounts, quotas and usage. The interface is in Chinese. Select an image to open it at full size.
+
+**Antigravity and Gemini web side by side.** The left panel shows two Antigravity quota pools. The right panel separates Google’s reported quota from local counts of prompts, Deep Research runs and generated images.
+
+[![Antigravity quota pools next to Gemini web limits and local counts](docs/media/quotamind-live-google.png)](docs/media/quotamind-live-google.png)
+
+**Where did each request go?** Expand the Antigravity breakdown on the overview. In this example, 36 requests went to Codex, 24 to OpenCode Go and 338 to native Antigravity. The table shows which Go subscription received the routed tokens.
+
+[![Codex, OpenCode Go and native Antigravity requests, with a breakdown by subscription](docs/media/quotamind-live-routes.png)](docs/media/quotamind-live-routes.png)
+
+**Which days had the most activity?** Each bar breaks down a day by source. The dashed line tracks the seven-day average. Switch the ring chart between the selected period and lifetime usage.
+
+[![Daily tokens over 30 days, seven-day moving average and usage shares for five sources](docs/media/quotamind-live-trends.png)](docs/media/quotamind-live-trends.png)
+
+<details>
+<summary><strong>Show OpenCode Go subscriptions and the desktop widget</strong></summary>
+
+Switch subscriptions to check five-hour, weekly and monthly quotas, reset times and the models using the largest shares.
+
+[![Two OpenCode Go subscriptions with three quota windows and estimated model shares](docs/media/quotamind-live-quota.png)](docs/media/quotamind-live-quota.png)
+
+Open the widget from the bottom of the sidebar to keep quotas and reset times visible while you work.
+
+<p align="center"><a href="docs/media/quotamind-live-widget.png"><img src="docs/media/quotamind-live-widget.png" alt="Compact desktop view of Codex, OpenCode Go, Antigravity and Gemini web quotas" width="330"></a></p>
+
+</details>
 
 ## Run from source
 
