@@ -303,7 +303,7 @@ test('绑定模式：分账说明与五列表格展示登记目标且不再平�
   assert.equal(rows.some(r => r.text.includes('反重力 BYOM')), false);
 });
 
-test('renderUsage 与 renderCodexAmounts：绑定后内联标含 BYOM，不把已绑定订阅当未绑定行', () => {
+function createUsageRenderer() {
   const fns = ['el', 'providerMark', 'overviewAmount', 'usageBreakdownItem', 'fmtTokens', 'fmtShare',
     'recordedTokens', 'recordedGoTokens', 'recordedUsage', 'disambiguateAccountName',
     'renderCodexAmounts', 'renderUsage', 'renderByomBreakdown'];
@@ -373,6 +373,29 @@ test('renderUsage 与 renderCodexAmounts：绑定后内联标含 BYOM，不把�
     return usageCardsEl.querySelector('.usage-summary') || usageCardsEl;
   }
 
+  return runUsage;
+}
+
+test('Gemini 网页端总览按账号读取 tokens.total，保留空账号的零值', () => {
+  const render = createUsageRenderer();
+  const card = render({
+    generatedAt: new Date().toISOString(),
+    channels: [{
+      id: 'gemini-web', tokens: { total: 8765 },
+      accounts: [
+        { name: '主账号', authIndex: 0, tokens: { total: 0 } },
+        { name: '备用', authIndex: 1, tokens: { total: 8765 } }
+      ]
+    }]
+  });
+  const item = card.querySelector('[data-series-key="geminiWebTokens"]');
+  assert.equal(item.querySelector('.ub-value').text, '8765');
+  const rows = item.querySelector('.ub-accounts').children.filter(row => row.className === 'ub-account');
+  assert.deepEqual(rows.map(row => row.querySelector('.ub-account-value').text), ['0', '8765']);
+});
+
+test('renderUsage 与 renderCodexAmounts：绑定后内联标含 BYOM，不把已绑定订阅当未绑定行', () => {
+  const runUsage = createUsageRenderer();
   // 绑定状态：Alpha 含 BYOM，Team C 为含 Claw · BYOM，无浮动的未绑定反重力 BYOM 行
   const boundUsage = {
     generatedAt: new Date().toISOString(),

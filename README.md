@@ -6,7 +6,8 @@
 <p align="center">
   简体中文 · <a href="README.en.md">English</a> &nbsp;|&nbsp;
   <a href="https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip"><strong>下载离线演示</strong></a> ·
-  <a href="#从源码运行">运行最新版</a> ·
+  <a href="#linux-桌面启动"><strong>Linux x64 预发布版</strong></a> ·
+  <a href="#从源码运行">源码启动</a> ·
   <a href="docs/gallery.md">看功能图</a> ·
   <a href="docs/usage.md">使用手册</a>
 </p>
@@ -15,7 +16,7 @@
 
 **先试一次。** [下载演示 ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip)，解压后用浏览器打开 `QuotaMind-demo.html`。点一下 Codex，客户端从 4 次变成 5 次。再点 Deep Research，只有 Gemini 网页端的研报次数会增加。演示可离线使用，支持中英文，无需账号、密钥或 Node.js。[查看演示源码](docs/demo.html)
 
-> 想接入自己的数据，请用 [main 源码](#从源码运行)。[Windows v1.9.2 安装版](#windows-安装版) 早于本次更新，不含反重力路由和 Gemini 网页版计数。图和演示都使用示例数据。
+> 想接入自己的数据，可用 [Linux x64 便携包](#linux-桌面启动) 或 [main 源码](#从源码运行)。[Windows v1.9.2 安装版](#windows-安装版) 早于本次更新，不含反重力路由和 Gemini 网页版计数。图和演示都使用示例数据。
 
 ## 本次更新
 
@@ -50,9 +51,26 @@ node server.mjs
 
 端口被占用时，改用 `node server.mjs --port 8800` 并打开 [127.0.0.1:8800](http://127.0.0.1:8800)。[启动与网络排错](docs/usage.md#8-排错)
 
+### Linux 桌面启动
+
+[下载 Linux x64 便携包 · 45.1 MiB](https://github.com/louieshadow1/QuotaMind/releases/download/linux-x64-preview-20261228/QuotaMind-Linux-x64.tar.gz) · [SHA-256 校验文件](https://github.com/louieshadow1/QuotaMind/releases/download/linux-x64-preview-20261228/QuotaMind-Linux-x64.tar.gz.sha256) · [预发布说明](https://github.com/louieshadow1/QuotaMind/releases/tag/linux-x64-preview-20261228)
+
+已在 **Debian 13 x86-64** 实测，内含 Node.js 24，无需运行 `npm install`。需要 glibc、Bash、flock 和桌面浏览器。把上面两个文件下载到同一目录，校验通过后再解压启动。
+
+```sh
+sha256sum -c QuotaMind-Linux-x64.tar.gz.sha256
+tar -xzf QuotaMind-Linux-x64.tar.gz
+cd QuotaMind-Linux-x64
+bash start.sh --desktop
+```
+
+也可在解压后双击「启动额度一念.sh」并选择运行。首次以桌面模式启动时，面板只读取本地用量。要查询真实额度，请到「管理 → 来源设置」添加账号。重复启动会打开同一个面板。关掉标签页后服务仍会运行，双击「停止额度一念.sh」或在同一目录运行 `bash start.sh --stop` 可退出。
+
+从源码使用桌面模式时，先运行 `bash start.sh --check` 检查系统 Node.js，再运行 `bash start.sh --desktop`。桌面数据默认保存在 `~/.local/share/quotamind/data/`，与上方普通源码启动方式分开。[启动与数据目录](packaging/linux/README.md) · [Debian 实测结果](packaging/linux/TESTING.md)
+
 ### Windows 安装版
 
-[v1.9.2 发布页](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2) 的 `QuotaMind-Setup.exe` 适用于 Windows x64，内置 Node.js，目前没有数字签名。需要本次 Google 功能时请使用上方源码。
+[v1.9.2 发布页](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2) 的 `QuotaMind-Setup.exe` 适用于 Windows x64，内置 Node.js，目前没有数字签名。Windows 用户如需本次 Google 功能，请使用上方源码。
 
 <details>
 <summary>如何覆盖安装旧版并保留本机数据</summary>

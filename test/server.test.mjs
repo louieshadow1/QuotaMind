@@ -58,6 +58,34 @@ test('服务端：静态页与空配置快照', async (t) => {
   assert.deepEqual(quota.body.codexSummary, { total: 0, active: 0, multi: false, accounts: [] });
 });
 
+test('关闭 Codex 时额度、累计和每日用量均不查询当前账号或归档账号', async (t) => {
+  const { dir: dataDir } = await makeDataDir({ codexEnabled: false });
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const file = path.join(dataDir, 'config.json');
+  const config = JSON.parse(await fs.readFile(file, 'utf8'));
+  const authPath = path.join(dataDir, 'archived.json');
+  await fs.writeFile(authPath, JSON.stringify({
+    tokens: { account_id: 'test-archived', access_token: 'test-archived-token' }
+  }));
+  config.providers.codex.accounts = [{ id: 'archived', name: '归档', authPath }];
+  await fs.writeFile(file, JSON.stringify(config));
+
+  const localFetch = globalThis.fetch;
+  const upstream = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    upstream.push(new URL(url).pathname);
+    return Response.json({ stats: { lifetime_tokens: 4123 } });
+  });
+  const app = await startServer({ dataDir, env: { PORT: '0', QUOTA_BOARD_DISABLE_ARCHIVER: '1' } });
+  t.after(() => app.close());
+  for (const endpoint of ['quota', 'usage', 'daily']) {
+    const response = await localFetch(app.url + '/api/' + endpoint + '?refresh=1');
+    await response.json();
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual(upstream, []);
+});
+
 test('Codex 顶部累计：401 缺累计快照时按账号补数，恢复后用新累计，重复登录不会刷新旧快照', async (t) => {
   const { dir: dataDir, authPath } = await makeDataDir({ codexEnabled: true });
   t.mock.method(os, 'homedir', () => dataDir);

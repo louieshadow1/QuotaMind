@@ -14,3 +14,8 @@ Thumbs.db
 # Local installers and launch output belong outside source control.
 /dist/
 /output/
+
+# Linux 便携包的 Node 运行时与本机快捷方式
+/runtime/
+/*.desktop
+/packaging/linux/icon.png

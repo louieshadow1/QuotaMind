@@ -1,6 +1,11 @@
 # 更新日志
 
-## 未发布
+## [Linux x64 预发布版 · 2026-12-28](https://github.com/louieshadow1/QuotaMind/releases/tag/linux-x64-preview-20261228)
+
+- 新增 Linux x64 便携包和桌面启动器，随包提供 Node.js 24.24.0。重复启动可复用面板，端口冲突时自动选择空闲端口。桌面模式使用独立配置，首次打开默认显示本地用量。[使用说明](packaging/linux/README.md) · [Debian 13 实测](packaging/linux/TESTING.md)
+- 修复关闭 Codex 后仍查询账号、Gemini 网页版备用账号用量显示为零及侧栏标题换行的问题。
+
+## 其他主分支更新（未发 Windows 安装版）
 
 - 新增中英文离线演示，可用示例数据体验模型路由计数、网页记账、每日用量和额度重置窗口。[下载演示](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip) · [功能图集](docs/gallery.md)
 

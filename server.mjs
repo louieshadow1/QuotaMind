@@ -434,6 +434,7 @@ function redactPath(value) {
 }
 
 function codexAccountsForUsage(config) {
+  if (config.providers.codex.enabled === false) return [];
   const live = liveCodexAccount(config);
   const livePath = live ? live.authPath : null;
   const entries = [];
@@ -455,7 +456,7 @@ function codexAccountsForUsage(config) {
 
 async function getDeepseekPlatformData(store, config) {
   if (config.providers.deepseekPlatform?.enabled === false) return null;
-  const token = process.env.DEEPSEEK_PLATFORM_TOKEN || (await store.getSecret('DEEPSEEK_PLATFORM_TOKEN'));
+  const token = await store.getSecret('DEEPSEEK_PLATFORM_TOKEN');
   if (!token) return null;
   try {
     return await fetchDeepSeekPlatform({ token });
@@ -1455,6 +1456,7 @@ async function describeJob(cache, { key, meta, run, confirmedInactiveMonth }, fo
 
 async function getGoSubscriptionKey(store, subscription) {
   if (subscription.keyRef) return store.getSecret(subscription.keyRef);
+  if (process.env.QUOTA_BOARD_DESKTOP === '1') return store.getSecret('OPENCODE_GO_API_KEY');
   return (await resolveOpencodeGoKey({ store }))?.key;
 }
 
@@ -1586,7 +1588,7 @@ export async function buildSnapshot(store, { force = false, onGeminiWebQuota = n
       key: 'deepseek',
       meta: { id: 'deepseek', name: 'DeepSeek 账户', kind: 'deepseek', windows: [] },
       run: async () => {
-        const key = process.env.DEEPSEEK_API_KEY || (await store.getSecret('DEEPSEEK_API_KEY'));
+        const key = await store.getSecret('DEEPSEEK_API_KEY');
         if (!key) throw new UnconfiguredError('未配置 DeepSeek API Key（在页面「DeepSeek Key」里填写）');
         return fetchDeepSeekBalance({ key });
       }
@@ -1598,8 +1600,7 @@ export async function buildSnapshot(store, { force = false, onGeminiWebQuota = n
       key: 'deepseek-platform',
       meta: { id: 'deepseek-platform', name: 'DeepSeek 平台', kind: 'deepseek-platform', windows: [] },
       run: async () => {
-        const token =
-          process.env.DEEPSEEK_PLATFORM_TOKEN || (await store.getSecret('DEEPSEEK_PLATFORM_TOKEN'));
+        const token = await store.getSecret('DEEPSEEK_PLATFORM_TOKEN');
         if (!token) throw new UnconfiguredError('未配置 DeepSeek 平台登录态（userToken）');
         return fetchDeepSeekPlatform({ token });
       }

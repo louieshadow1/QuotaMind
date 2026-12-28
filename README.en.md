@@ -6,7 +6,8 @@
 <p align="center">
   <a href="README.md">简体中文</a> · English &nbsp;|&nbsp;
   <a href="https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip"><strong>Download offline demo</strong></a> ·
-  <a href="#run-from-source">Run the latest code</a> ·
+  <a href="#linux-desktop"><strong>Linux x64 preview</strong></a> ·
+  <a href="#run-from-source">Run from source</a> ·
   <a href="#supported-sources">Supported sources</a> ·
   <a href="#privacy-and-data">Privacy</a>
 </p>
@@ -15,7 +16,7 @@
 
 **Try it without an account.** [Download the demo ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip), unzip it and open `QuotaMind-demo.html` in a browser. Click Codex to take the client total from four requests to five. Now click Deep Research. Only the Gemini web counter moves. This bilingual demo uses sample data, works offline and needs no API key or Node.js. [Inspect the HTML](docs/demo.html).
 
-> To use your own data, [run the latest source](#run-from-source). The [Windows v1.9.2 installer](#windows-installer) predates Antigravity routing and Gemini web tracking. The main application currently uses Chinese labels.
+> To use your own data, try the [Linux x64 bundle](#linux-desktop) or [run the latest source](#run-from-source). The [Windows v1.9.2 installer](#windows-installer) predates Antigravity routing and Gemini web tracking. The main application currently uses Chinese labels.
 
 ## What's new
 
@@ -49,6 +50,23 @@ Without Git, [download the main branch ZIP](https://github.com/louieshadow1/Quot
 3. Use **总览** for usage, **用量趋势** for daily charts, and **管理 → 账户额度** for quota windows and resets. Press `Ctrl+C` in the terminal to stop the server.
 
 If port 8799 is busy, use `node server.mjs --port 8800` and open [127.0.0.1:8800](http://127.0.0.1:8800).
+
+### Linux desktop
+
+[Download the Linux x64 bundle · 45.1 MiB](https://github.com/louieshadow1/QuotaMind/releases/download/linux-x64-preview-20261228/QuotaMind-Linux-x64.tar.gz) · [SHA-256 file](https://github.com/louieshadow1/QuotaMind/releases/download/linux-x64-preview-20261228/QuotaMind-Linux-x64.tar.gz.sha256) · [Pre-release notes](https://github.com/louieshadow1/QuotaMind/releases/tag/linux-x64-preview-20261228)
+
+Tested on **Debian 13 x86-64**. The bundle includes Node.js 24 and uses glibc, Bash, flock and your desktop browser. Save both files in one directory. Check the hash before extracting and launching the app.
+
+```sh
+sha256sum -c QuotaMind-Linux-x64.tar.gz.sha256
+tar -xzf QuotaMind-Linux-x64.tar.gz
+cd QuotaMind-Linux-x64
+bash start.sh --desktop
+```
+
+The dashboard opens in your browser. A fresh desktop profile shows local usage without connecting existing accounts. Add accounts in **管理 → 来源设置** to query quotas. Launching it again reuses the running service. Closing the tab leaves it running. Use `bash start.sh --stop` from the same directory to quit.
+
+From a source checkout, run `bash start.sh --check` to check your Node.js installation, then `bash start.sh --desktop`. Desktop data lives under `$XDG_DATA_HOME/quotamind/data` (default `~/.local/share/quotamind/data`), separate from a regular source launch. [Launcher guide](packaging/linux/README.md) · [Debian test report in Chinese](packaging/linux/TESTING.md)
 
 ### Windows installer
 

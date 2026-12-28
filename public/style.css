@@ -4061,7 +4061,7 @@ body.workspace-dashboard {
   text-decoration: none;
 }
 .sidebar-brand strong, .sidebar-brand small { display: block; }
-.sidebar-brand strong { font-size: 16px; font-weight: 700; line-height: 1.25; }
+.sidebar-brand strong { font-size: 16px; font-weight: 700; line-height: 1.25; white-space: nowrap; }
 .sidebar-brand small { margin-top: 1px; color: var(--muted); font-size: 11px; }
 .sidebar-mark {
   display: grid;

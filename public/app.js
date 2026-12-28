@@ -1597,7 +1597,7 @@ function renderUsage(data) {
           const sub = el('div', 'ub-account');
           const subName = `${acc.name || acc.id} (u/${Number(acc.authIndex || 0)})`;
           const subSrc = acc.source === 'userscript' ? '脚本' : '本地';
-          const subVal = Number(acc.tokens || 0);
+          const subVal = recordedTokens(acc);
           sub.append(el('span', 'ub-account-name', subName), el('span', '', subSrc), el('span', 'ub-account-value', subVal > 0 ? fmtTokens(subVal) : '0'));
           metaEl.append(sub);
         }
