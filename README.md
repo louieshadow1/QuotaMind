@@ -10,7 +10,9 @@
   <a href="docs/usage.md">使用手册</a>
 </p>
 
-![额度一念用量总览](docs/media/quotamind-cover.png)
+[![额度一念支持反重力编排器模型路由计数，反重力客户端与 Gemini 网页版独立统计](docs/media/quotamind-cover.png)](docs/media/quotamind-routing.png)
+
+<p align="center"><sub><a href="docs/media/quotamind-routing.png">查看竖版宣传图 · 界面和数字均为示例</a></sub></p>
 
 ## 本次更新
 

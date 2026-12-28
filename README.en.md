@@ -9,7 +9,9 @@
   <a href="https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2">Windows v1.9.2</a>
 </p>
 
-![QuotaMind usage overview](docs/media/quotamind-cover.png)
+[![Antigravity counts 2 native, 1 Codex and 1 OpenCode Go request. Gemini web is tracked separately.](docs/media/quotamind-cover.png)](docs/media/quotamind-routing.png)
+
+<p align="center"><sub><a href="docs/media/quotamind-routing.png">View the update poster · Sample data, Chinese</a></sub></p>
 
 ## What's new
 
