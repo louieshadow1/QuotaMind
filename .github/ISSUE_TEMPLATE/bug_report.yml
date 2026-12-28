@@ -1,44 +1,52 @@
-name: Bug 报告
-description: 面板显示不对、接口报错、启动失败
+name: 报告问题 / Bug report
+description: 启动、登录、计数或演示问题 / Startup, sign-in, incorrect counts or demo
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        请先确认：用的是最新版本、`node --version` ≥ 20、并且没有把 `data/` 里的密钥粘贴到 issue 里。
+        只用示例数字。请勿粘贴真实邮箱、令牌、完整日志、同步脚本或数据目录。
+        Use sample values. Omit emails, tokens, raw logs, sync scripts and data files.
+        [安全问题请先阅读 / Security reports](https://github.com/louieshadow1/QuotaMind/blob/main/SECURITY.md)
+  - type: dropdown
+    id: build
+    attributes:
+      label: 使用方式 / How are you running QuotaMind?
+      options:
+        - 源码 / Source
+        - Windows 安装版 / Installer
+        - 离线演示 / Offline demo
+        - 其他 / Other
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
-      label: 版本 / 提交号
-    validations:
-      required: true
-  - type: dropdown
+      label: 版本或提交号 / Version or commit if known
+      placeholder: main, v1.9.2, demo
+  - type: input
     id: os
     attributes:
-      label: 操作系统
-      options: [Windows, macOS, Linux]
+      label: 系统和浏览器 / OS and browser
+      placeholder: Windows 11 · Edge
     validations:
       required: true
   - type: input
     id: node
     attributes:
-      label: Node 版本（`node --version`）
-    validations:
-      required: true
+      label: Node.js 版本（仅源码运行） / Node.js version (source only)
+      description: 在终端运行 `node --version`。Run this command in a terminal.
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤
+      label: 如何复现 / Steps to reproduce
+      placeholder: 在同一会话里从原生模型切到 Codex 并提问一次。 / Switch from native to Codex and send one request.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: 期望结果 / 实际结果
+      label: 预期结果与实际结果 / Expected and actual results
+      description: 让我们知道哪个计数器或额度窗口出现问题。Tell us which counter or quota window looks wrong.
     validations:
       required: true
-  - type: textarea
-    id: logs
-    attributes:
-      label: 相关日志（**请先删除密钥、token、账号邮箱**）
-      render: shell

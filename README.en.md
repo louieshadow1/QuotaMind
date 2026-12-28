@@ -1,113 +1,93 @@
 <h1 align="center">QuotaMind · 额度一念</h1>
 
-<p align="center">Check your AI quotas, daily usage and history on your own computer.</p>
+<p align="center"><strong>Which model used your tokens? How much quota is left, and when does it reset?</strong></p>
+<p align="center">A local dashboard for Google Antigravity, Gemini web, Codex, OpenCode Go and DeepSeek.</p>
 
 <p align="center">
   <a href="README.md">简体中文</a> · English &nbsp;|&nbsp;
-  <a href="#whats-new"><strong>What's new</strong></a> ·
-  <a href="#run-from-source">Run from source</a> ·
-  <a href="https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2">Windows v1.9.2</a>
+  <a href="https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip"><strong>Download offline demo</strong></a> ·
+  <a href="#run-from-source">Run the latest code</a> ·
+  <a href="#supported-sources">Supported sources</a> ·
+  <a href="#privacy-and-data">Privacy</a>
 </p>
 
-[![Antigravity counts 2 native, 1 Codex and 1 OpenCode Go request. Gemini web is tracked separately.](docs/media/quotamind-cover.png)](docs/media/quotamind-routing.png)
+[![Interactive QuotaMind demo showing four Antigravity requests across three routes, with separate Gemini web activity.](docs/media/quotamind-demo-en.jpg)](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip)
 
-<p align="center"><sub><a href="docs/media/quotamind-routing.png">View the update poster · Sample data, Chinese</a></sub></p>
+**Try it without an account.** [Download the demo ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip), unzip it and open `QuotaMind-demo.html` in a browser. Click Codex to take the client total from four requests to five. Now click Deep Research. Only the Gemini web counter moves. This bilingual demo uses sample data, works offline and needs no API key or Node.js. [Inspect the HTML](docs/demo.html).
+
+> To use your own data, [run the latest source](#run-from-source). The [Windows v1.9.2 installer](#windows-installer) predates Antigravity routing and Gemini web tracking. The main application currently uses Chinese labels.
 
 ## What's new
 
-**QuotaMind now counts Google Antigravity and Gemini web usage separately.** If you switch the orchestrator model mid-conversation, each recorded request follows its actual route.
+**Switch orchestrator models mid-chat in Google Antigravity.** QuotaMind attributes each recorded request to the route it actually took. Switching alone adds nothing. Recognized external requests are excluded from native usage.
 
-| Where you work | What QuotaMind counts |
-| --- | --- |
-| **Antigravity orchestrator** | Requests and tokens for native models, Codex and OpenCode Go. Identified external routes are excluded from native usage to avoid double counting. |
-| **Antigravity client** | Local requests and tokens by account and model, plus the remaining five-hour and seven-day quotas for each available pool. |
-| **Gemini on the web** | Conversations, Deep Research runs and images per Google account. Local token estimates and the quota reported by Google appear separately. |
+| One conversation | Native | Codex | OpenCode Go |
+| --- | ---: | ---: | ---: |
+| Start with a native model | 1 | 0 | 0 |
+| Ask a follow-up through Codex | 1 | 1 | 0 |
+| Send a request through OpenCode Go | 1 | 1 | 1 |
+| Return to a native model and send a request | **2** | **1** | **1** |
 
-For example, make four requests in one conversation, switching from native to Codex, then OpenCode Go and back to native. With four complete records, the breakdown is **2 native, 1 Codex and 1 OpenCode Go**. Open **总览 → 反重力分账与核对** to review the routes.
+With all four records available, you see four requests in total. Open **总览 → 反重力分账与核对** (Overview → Antigravity breakdown) to check token counts by route.
 
-> These features are on `main`. [Run from source](#run-from-source) and enable the two sources under **管理 → 来源设置**. The [Windows v1.9.2 installer](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2) predates this update.
+**Gemini web has a separate ledger.** Track prompts, Deep Research runs and generated images by Google account. The dashboard distinguishes local token estimates from the quota reported by Google.
 
-[Setup and counting rules (Chinese)](docs/usage.md#35-google-antigravity) · [Changelog](CHANGELOG.md) · [17-second introduction](docs/media/quotamind-demo-17s.mp4)
+## Run from source
 
-## Everyday use
+Use **Node.js 24** for the built-in SQLite support needed to read local Antigravity sessions. Basic features require Node.js 20 or later. The frontend is bundled. No build or `npm install` is required.
 
-Compare today, the last seven days and this month across services. Filter trends by source, account or subscription. Expand an OpenCode Go card to check input, output and cached tokens by model. QuotaMind periodically archives daily totals while running and can import CSV or JSON history.
-
-## Get started
-
-### Windows
-
-Download [the Windows x64 installer for v1.9.2](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2), quit any older running version, and open `QuotaMind-Setup.exe`. Once installed, launch **额度一念** from the Start menu. Node.js is included.
-
-To upgrade in place, select the folder where you already run QuotaMind. Choose **Yes** for the default `%LOCALAPPDATA%\quota-board` folder or **No** to select your own folder. Existing accounts, settings and usage history stay with that installation.
-
-The [v1.9.2 release](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2) includes the revised in-app help, the updated three-step introduction, and matching Windows installer and source downloads. The installer is unsigned, so Windows may display an unknown-publisher warning.
-
-### Run from source
-
-Install Node.js 20 or newer. We recommend Node.js 24 for the built-in `node:sqlite` module used to read local Antigravity sessions. Run these commands in a terminal.
-
-```bash
-git clone https://github.com/louieshadow1/QuotaMind.git quota-board
+```sh
+git clone --depth 1 https://github.com/louieshadow1/QuotaMind.git quota-board
 cd quota-board
 node server.mjs
 ```
 
-Open [http://127.0.0.1:8799](http://127.0.0.1:8799) on the same computer. Windows users can also double-click `start.cmd`; on macOS or Linux, run `bash start.sh` from the project directory. The supplied frontend files need no build step or `npm install`.
+Without Git, [download the main branch ZIP](https://github.com/louieshadow1/QuotaMind/archive/refs/heads/main.zip), extract it and run `node server.mjs` in that directory.
 
-On first launch, the three-page introduction lets you name the dashboard, choose a source and find your way around. You can skip setup and add a source later. See the [usage guide](docs/usage.md) for details (Chinese).
+1. Open [127.0.0.1:8799](http://127.0.0.1:8799) on the same computer. You can also use `start.cmd` on Windows or `bash start.sh` on macOS and Linux.
+2. Choose one source in **管理 → 来源设置** (Manage → Sources). Enable **Google Antigravity（客户端）** and **Gemini 网页端** separately to compare them.
+3. Use **总览** for usage, **用量趋势** for daily charts, and **管理 → 账户额度** for quota windows and resets. Press `Ctrl+C` in the terminal to stop the server.
 
-macOS and Linux support running from source; automated tests have run on all three platforms. Desktop environments, tray behavior and real-account scenarios have not all been verified on physical machines. There is no native mobile app.
+If port 8799 is busy, use `node server.mjs --port 8800` and open [127.0.0.1:8800](http://127.0.0.1:8800).
+
+### Windows installer
+
+The [Windows x64 v1.9.2 release](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.9.2) includes Node.js. The installer is unsigned. Use the source instructions above for the latest Google features.
+
+<details>
+<summary>Upgrade an existing installation</summary>
+
+Back up the old `data/` directory and exit the running app before opening `QuotaMind-Setup.exe`. Choose Yes for the default `%LOCALAPPDATA%\quota-board` folder. For a custom location, choose No and select the original folder with `server.mjs` and `package.json`. Launch **额度一念** from the Start menu.
+
+</details>
 
 ## Supported sources
 
-| Source | What you can see | Setup |
+| Source | What you can check | Setup |
 | --- | --- | --- |
-| Google Antigravity | Client requests, tokens, routes and quota pools. | Needs readable local sessions for usage and `agy usage` or compatible local samples for quotas. |
-| Gemini web | Counts and token estimates by Google account, plus quota snapshots. | Enter counts manually or use the optional userscript. |
-| Codex / ChatGPT | Available account quota windows, reset times and usage; multiple accounts supported. | Can read a local Codex login or use added accounts. Results depend on login, network and service interfaces. |
-| OpenCode Go | Quota windows for configured subscriptions. | Requires a Go API key. Per-subscription local DeepSeek Harness usage also needs matching route IDs and readable logs. |
-| DeepSeek platform | Available balance, cumulative spending and usage. | Requires the relevant platform login; available data and interfaces may change. |
-| Relay services | Account balance or token quota for configured services. | Supports New API account/token, Sub2API and custom HTTP JSON. Available fields and conversion depend on the service. |
+| Google Antigravity | Requests and tokens by route, model pools, five-hour and seven-day limits | Readable local sessions for usage. Quotas require `agy usage` or compatible local samples |
+| Gemini web | Per-account activity, token estimates and quota snapshots | Manual entries or an optional userscript. Verify account indexes after switching accounts |
+| Codex / ChatGPT | Usage, multiple accounts, remaining quotas and reset times | A local Codex login or an added account |
+| OpenCode Go | Subscription limits and model usage | A Go API key. Local usage attribution also needs matching routes and readable logs |
+| DeepSeek | Account balance, spending and available usage | A platform login |
+| Relay services | Balances or token quotas | New API, Sub2API or a custom HTTP JSON endpoint |
 
-## Frequently asked questions
-
-<details>
-<summary><strong>Can I look around before adding an API key?</strong></summary>
-
-Yes. Skip the introduction and configure a source later from the settings near the bottom of the page. An unconfigured source may not show a quota.
-</details>
-
-<details>
-<summary><strong>Why does Windows show an unknown-publisher warning?</strong></summary>
-
-The installer is not currently digitally signed. Download it from the project's [Releases page](https://github.com/louieshadow1/QuotaMind/releases/latest) and, if desired, compare its SHA-256 hash with the value published there. You can also [run from source](#run-from-source).
-</details>
-
-<details>
-<summary><strong>Why is a figure missing or different from the provider's page?</strong></summary>
-
-Check the card's status, source configuration, login and network. Official responses, local logs, estimates and historical snapshots can cover different things. Refer to the provider for the final bill.
-</details>
-
-<details>
-<summary><strong>Can I reopen the introduction?</strong></summary>
-
-Yes. Open the “说明” (Help) panel near the bottom of the page and choose to reopen the introduction.
-</details>
+Compare daily usage over time, filter by source, open the quota widget in its own window, or import CSV and JSON history. [See the feature gallery](docs/gallery.md) · [17-second overview in Chinese](docs/media/quotamind-demo-17s.mp4)
 
 ## Privacy and data
 
-Keep the optional Gemini userscript private. It contains the sync token for your local installation.
+The server listens on `127.0.0.1` by default. Settings, tokens, login snapshots and usage history may be stored in `data/`. Other programs with access to those files may read them. Keep backups private.
 
-The service listens on `127.0.0.1` by default. Configuration, tokens and login snapshots may be stored in the local `data/` directory, and other programs with access to those files may be able to read them. When checking a quota, the app sends the required credentials to the provider or relay you configured. Choose trusted endpoints and never share your real `data/` folder, credentials or logs.
+Real quota checks send the required credentials to the provider or relay you configure. Choose trusted endpoints. Keep the generated Gemini userscript private because it contains a sync token. Never post your data directory, account details or raw logs.
 
-Local log availability and provider responses determine which figures can be shown. Back up history separately. Read the [security notes](SECURITY.md) and [usage guide](docs/usage.md) for more detail (Chinese).
+**Why is my quota visible but my request count missing?** The service may report remaining quota even when local logs are unavailable. Check your login, local session files and Node.js version. Estimates, official figures and historical snapshots can cover different periods. Check final charges with the provider.
 
-## How it is built
+The app runs on a computer. There is no native mobile app. Desktop sign-in and tray behavior have not been tested on every platform.
 
-A small Node.js service gathers and normalizes available data; browser files in `public/` display it. The project uses locally supplied frontend assets, with [Apache ECharts](https://github.com/apache/echarts) for charts and [Lucide](https://github.com/lucide-icons/lucide) for icons. See [third-party notices](public/vendor/README.md), [architecture](docs/architecture.md) and [development and testing](docs/development.md).
+## Feedback and contributions
 
-The project was shaped with help from DeepSeek Harness and OpenAI Codex. Thanks to their teams and to the open-source community. QuotaMind is independent and is not endorsed by the services it displays.
+If QuotaMind helped you trace a request or avoid hitting a limit, a **Star** helps other developers find it. [Suggest a source](https://github.com/louieshadow1/QuotaMind/issues/new?template=feature_request.yml) or [report a bug](https://github.com/louieshadow1/QuotaMind/issues/new?template=bug_report.yml) with a redacted example.
 
-The project's original code is released under the [MIT License](LICENSE); third-party components retain their own licenses.
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Usage guide](docs/usage.md) · [Security](SECURITY.md) · [Architecture](docs/architecture.md) · [Testing](docs/development.md) · [MIT license](LICENSE)
+
+QuotaMind is an independent project. Thanks to DeepSeek Harness and OpenAI Codex for assistance with prototyping, testing and maintenance. The app uses Apache ECharts and Lucide. See the [third-party notices](public/vendor/README.md).

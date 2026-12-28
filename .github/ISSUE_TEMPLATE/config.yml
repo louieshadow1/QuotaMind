@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 安全问题（请勿公开 issue）
-    url: https://github.com/
-    about: 按 SECURITY.md 的方式私下联系维护者
+  - name: 使用手册与排错 / Setup and troubleshooting
+    url: https://github.com/louieshadow1/QuotaMind/blob/main/docs/usage.md
+    about: 查看各平台的配置和常见问题。Read the setup guide and troubleshooting notes.
+  - name: 安全问题 / Security reports
+    url: https://github.com/louieshadow1/QuotaMind/blob/main/SECURITY.md
+    about: 先读披露说明，敏感细节请勿公开。Read the disclosure guidance before reporting sensitive details.

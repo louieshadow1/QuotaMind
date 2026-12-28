@@ -1,20 +1,27 @@
-name: 功能建议
-description: 想要新的数据源、界面或统计口径
+name: 功能建议 / Feature request
+description: 提议数据来源、图表或统计规则 / Suggest a provider, chart or counting rule
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        请用虚构的数字举例，不要附上密钥、个人用量或原始日志。
+        Use made-up values. Please omit secrets, private usage and raw logs.
+  - type: input
+    id: source
+    attributes:
+      label: 相关平台或页面 / Provider or view
+      placeholder: Google Antigravity, Gemini web, Codex…
   - type: textarea
     id: problem
     attributes:
-      label: 想解决什么问题
+      label: 哪个问题最影响你？ / What gets in your way?
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: 你希望的方案
+      label: 希望看到什么结果？ / What would help?
+      description: 举一个操作和期望结果的例子。Give one example of the action and the result you want.
     validations:
       required: true
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: 备选方案 / 参考

@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 新增中英文离线演示，可用示例数据体验模型路由计数、网页记账、每日用量和额度重置窗口。[下载演示](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip) · [功能图集](docs/gallery.md)
+
 - 支持 Google Antigravity（谷歌反重力）编排器模型路由计数。在同一段会话里更换模型，原生、Codex 和 OpenCode Go 的请求与 Token 按实际路由分开统计，外部路由不重复计入原生。
 - 新增反重力客户端用量统计。可按账号、模型查看本机请求次数和 Token，并核对 5 小时及 7 天额度池。
 - 新增 Gemini 网页版独立计数。可按 Google 账号补记对话、Deep Research 和图像生成次数，也可选择脚本同步。估算 Token 与官网余量分开显示。

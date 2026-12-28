@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#10141b">
+<meta name="description" content="Try QuotaMind with sample data. Switch Google Antigravity routes, count Gemini web activity, compare token usage and check reset windows. 无需登录，体验额度一念。">
+<title>额度一念 · QuotaMind</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --ink:#f3f7fc; --muted:#acb9cc; --line:#343e4c; --blue:#a7d3ff;
+  --native:#89befd; --codex:#ffc29b; --go:#a4e2bf; --web:#e8b6fe; --deep:#a4b8cd;
+  font: 16px/1.5 "Segoe UI", system-ui, "Microsoft YaHei", sans-serif;
+  font-variant-numeric:tabular-nums;
+  color:var(--ink); background:#10141b;
+}
+* { box-sizing:border-box }
+body { margin:0; min-height:100vh; background:radial-gradient(ellipse at 15% 20%,#1c304b66,transparent 54%),radial-gradient(ellipse at 88% 68%,#38183844,transparent 48%) }
+main,header,footer { width:min(1096px,92%); margin:auto }
+header,footer,.line,.group,.row,.brand,.action,nav,.run,.scope { display:flex; align-items:center }
+header,footer,.line,.row { justify-content:space-between; gap:14px }
+header { min-height:77px; border-bottom:1px solid #94a8c433 }
+a,button { color:inherit; font:inherit; text-decoration:none; -webkit-tap-highlight-color:transparent }
+button { cursor:pointer; background:transparent; border:0; padding:0 }
+button:disabled { opacity:.46; cursor:default }
+button:focus-visible,a:focus-visible { outline:3px solid #c2e0ff; outline-offset:3px }
+button:not(:disabled):hover,a:hover { filter:brightness(1.2) }
+button:not(:disabled):active { transform:translateY(1px) }
+.brand { gap:11px; font-size:20px; font-weight:700; letter-spacing:-.3px }
+.brand svg { width:35px; height:35px; flex-shrink:0 }
+.brand small { font-size:.83em; font-weight:500; color:#ccd7e6 }
+.group { gap:14px }
+.action,nav button,.scope button { display:inline-flex; justify-content:center; align-items:center; min-height:40px; gap:7px; padding:7px 15px; border-radius:10px; font-size:14px; font-weight:600; white-space:nowrap }
+.action { background:#222b38; border:1px solid #394351 }
+.action svg { width:17px; height:17px }
+.primary { background:#b7d9ff; color:#122036; border-color:#c4dfff }
+#lang { font-size:14px; font-weight:600; color:#d5e5fb; min-height:44px; padding:0 5px; white-space:nowrap }
+main { padding:30px 0 22px }
+nav,.scope { background:#0c1119bb; border:1px solid #344052; border-radius:12px; padding:4px; gap:3px; width:max-content; max-width:100% }
+nav button,.scope button { background:none; color:var(--muted); border:1px solid transparent; flex:auto }
+nav button[aria-pressed=true],.scope button[aria-pressed=true] { background:#2b394d; color:#deecff; border-color:#445874 }
+.pretitle { color:#b5c6da; font-size:13px; display:inline-flex; align-items:center; gap:8px }
+.pretitle::before { content:""; background:#94e0b6; width:7px; height:7px; border-radius:100%; box-shadow:0 0 12px #71eba566 }
+.intro { margin:25px 0 24px }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:clamp(30px,3.4vw,44px); line-height:1.2; letter-spacing:-.035em; text-wrap:balance }
+h1 span { color:var(--blue) }
+p,.minor,footer { color:var(--muted); font-size:14px }
+.intro p { margin-top:10px; font-size:16px; text-wrap:pretty }
+.grid { display:grid; grid-template-columns: 1.52fr 1fr; gap:18px }
+.panel { background:linear-gradient(120deg,#222a35 0%,#1c222c 65%); border:1px solid #3b4655; border-radius:20px; min-width:0; box-shadow:0 16px 36px #070c131f }
+.panel > .wrap { padding:21px 22px }
+h2 { font-size:21px; letter-spacing:-.025em; line-height:1.25 }
+h3 { font-size:15px; font-weight:600 }
+.banner { position:relative; overflow:hidden; isolation:isolate; padding:24px 23px; border-bottom:1px solid #495970; border-radius:19px 19px 0 0; background:radial-gradient(ellipse at 75% 114%,#1757b8,#0b244c 48%,#0a1a35 78%) }
+.banner h2 { font-size:clamp(21px,2.1vw,27px); text-shadow:0 1px 12px #09162c }
+.banner p { color:#c4d8f6; font-size:14px; margin-top:5px }
+.banner::before,.banner::after { content:""; position:absolute; z-index:-1; border-radius:50% }
+.sky::before { width:56%; height:94%; border:2px solid #7abcff; transform:rotate(-21deg); top:48%; right:-12%; box-shadow:0 0 9px #5ba4ff,inset 0 0 10px #2563eb }
+.sky::after { inset:-20% -8% -20% auto; width:45%; background:radial-gradient(circle,#acd5ff 0 1px,transparent 1.5px) 3px 5px / 33px 31px,radial-gradient(circle,#97c3ff 0 .65px,transparent 1px) 0 0 / 17px 19px; mask-image:linear-gradient(90deg,transparent,#000); transform:rotate(24deg) }
+.rose { background:radial-gradient(ellipse at 79% 114%,#a03366,#4d1639 43%,#2c1126 78%); border-color:#734665 }
+.rose::after { height:74px; width:74px; top:50%; right:9%; transform:translateY(-50%); border:1.5px solid #ffcae7; box-shadow:0 0 9px #fb64b2,0 0 27px #fd56a488,inset 0 0 14px #fb62b488 }
+.rose p { color:#efc8e4 }
+.rose svg { height:38px; width:38px; position:absolute; right:calc(9% + 19px); top:50%; transform:translateY(-50%); filter:drop-shadow(0 0 8px #ffb9ee) }
+.metrics,.pool-grid { display:grid; gap:12px; grid-template-columns:repeat(3,minmax(0,1fr)) }
+.metric,.web-row { text-align:left; transition:background .15s,border-color .15s }
+.metric { position:relative; border-radius:13px; border:1px solid #414d5d; background:#2b3340; padding:15px 14px; min-width:0 }
+.metric:hover,.web-row:hover { border-color:var(--tone); background:#354154 }
+.dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--tone); margin-right:8px; flex:none }
+.metric .name { display:block; font-size:14px; font-weight:600; color:#ecf2fb }
+.metric strong,.web-row strong { font-size:32px; line-height:1.4; font-weight:650; color:var(--tone) }
+.metric strong { display:block; margin:6px 0 2px }
+.metric small { display:block; color:#bec9d8; font-size:13px }
+.plus { display:inline-grid; place-items:center; width:29px; height:29px; background:#151e2a; border:1px solid #536276; border-radius:9px; color:var(--tone); font-size:19px; line-height:1 }
+.metric .plus { position:absolute; right:12px; bottom:17px }
+.summary { margin-bottom:15px; gap:7px; flex-wrap:wrap }
+.summary b { font-weight:600 }
+.history { border-top:1px solid var(--line); margin-top:19px; padding-top:15px }
+.run { flex-wrap:wrap; gap:6px; margin-top:10px; font-size:13px }
+.run span { padding:4px 9px; background:#11192388; border:1px solid #3b4657; border-radius:7px; color:var(--tone) }
+.run i { font-style:normal; color:#8898ac }
+.web-row { display:flex; align-items:center; width:100%; border:1px solid transparent; border-bottom-color:var(--line); gap:16px; padding:8px; border-radius:7px; --tone:var(--web) }
+.web-row span:first-child { flex:1; font-size:15px }
+.web-row strong { font-size:24px }
+#web-note { margin:16px 6px 0; font-size:13px }
+#session-tools { padding:13px 2px 0 }
+#announce { flex:1; color:#c9d7ec; font-size:14px; overflow-wrap:anywhere }
+.link { color:#c5deff; font-size:14px; font-weight:600; padding:8px 2px; min-height:42px }
+.link:hover { text-decoration:underline }
+.scope button { min-height:32px; font-size:13px; padding:5px 10px }
+.range-total { display:block; font-size:27px; margin:3px 0 0; letter-spacing:-.025em }
+.bars { display:flex; height:216px; gap:5px; margin:25px 0 8px; border-bottom:1px solid #576273; background:repeating-linear-gradient(to top,transparent 0px,transparent 53px,#94a8c426 53px,#94a8c426 54px) }
+.bar { min-width:0; flex:1; height:100%; display:flex; flex-direction:column-reverse; justify-content:flex-start; align-items:center; border-radius:5px 5px 0 0 }
+.bar[aria-pressed=true],.bar:hover { background:#b0d5ff22; box-shadow:0 0 0 1px #add3ff9c }
+.bar i { background:var(--tone); width:min(81%,44px) }
+.bar i:last-child { border-radius:3px 3px 0 0 }
+.axis { color:var(--muted); font-size:12px }
+#inspect { margin-top:17px; min-height:45px }
+#inspect b { color:var(--blue) }
+.donut { height:146px; width:146px; margin:17px auto; display:grid; place-items:center; border-radius:100% }
+.donut > b { background:#1f2631; width:102px; height:102px; border-radius:100%; display:grid; place-items:center; font-size:15px }
+.share { font-size:14px; padding:4px 0 }
+.share span:last-child { font-weight:600 }
+.pool-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
+.pool-head { display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin:4px 0 16px }
+.pool-head small { font-size:13px; font-weight:600; color:var(--tone) }
+.windows { display:grid; grid-template-columns:1fr 1fr; gap:24px }
+.window { min-width:0; font-size:14px; color:#c4d0e0 }
+.window b { color:var(--tone); display:block; font-size:29px }
+.meter { background:#3d4653; height:7px; border-radius:5px; margin:7px 0 }
+.meter i { display:block; height:100%; background:var(--tone); border-radius:5px }
+.window small { font-size:13px }
+footer { border-top:1px solid #343d49; padding:18px 0 27px; line-height:1.6 }
+footer p { font-size:13px }
+[hidden] { display:none!important }
+@media(max-width:900px){
+  .grid { grid-template-columns:1fr }
+  .grid,.pool-grid { gap:14px }
+  .metric { padding:14px }
+  .pretitle { font-size:12px }
+}
+@media(max-width:710px){
+  header,main,footer { width:92% }
+  header { min-height:64px }
+  .brand { font-size:17px; gap:8px }
+  .brand small { display:none }
+  .brand svg { width:30px; height:30px }
+  .action { font-size:13px; padding:6px 11px }
+  .group { gap:10px }
+  #lang { font-size:13px }
+  main { padding:18px 0 16px }
+  .top { flex-direction:column-reverse; align-items:stretch; gap:12px }
+  nav { width:100% }
+  nav button { padding:6px 4px; min-height:36px }
+  .intro { margin:21px 0 18px }
+  .intro p { font-size:14px; margin-top:8px }
+  h1 { font-size:clamp(25px,6.8vw,32px) }
+  .banner { padding:18px }
+  .metrics { gap:7px }
+  .panel>.wrap { padding:16px 14px }
+  .metric { padding:10px 7px }
+  .metric .name { font-size:12px; line-height:1.2 }
+  .metric .dot { display:none }
+  .metric strong { font-size:26px }
+  .metric small { font-size:11px }
+  .metric .plus { right:7px; bottom:32px; width:23px; height:23px; font-size:17px }
+  .run { font-size:12px; gap:3px }
+  .run span { padding:4px 6px }
+  .pool-grid { grid-template-columns:1fr }
+  .bars { gap:2px; height:170px }
+  .range-total { font-size:22px }
+  .scope button { padding:4px 9px }
+  .line,.row { gap:8px }
+  footer { align-items:start; flex-direction:column; gap:10px }
+  .action.primary { width:100%; min-height:44px }
+  #announce { font-size:12px }
+  .history { padding-top:12px; margin-top:14px }
+  .minor { font-size:13px }
+}
+@media(max-width:385px){
+  .brand { font-size:15px; gap:5px }
+  #lang { padding:0 2px }
+  header .action { padding:6px 7px }
+  header .action svg { width:15px }
+  header .group { gap:5px }
+  .metric .name { min-height:30px }
+  .metric .plus { right:4px; bottom:31px }
+  .pool-head { flex-wrap:wrap }
+  .bar-title { flex-wrap:wrap }
+}
+@media(prefers-reduced-motion:reduce){ * { transition:none!important } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#a7c9f3"/><path d="M8 13 Q14 7 20 13 T32 13 M8 20 Q14 14 20 20 T32 20 M8 27 Q14 21 20 27 T32 27" stroke="#142035" stroke-width="2.6" fill="none" stroke-linecap="round"/></svg>
+    <span id="brand">额度一念 <small>QuotaMind</small></span>
+  </div>
+  <div class="group">
+    <button type="button" id="lang">English</button>
+    <a class="action" href="https://github.com/louieshadow1/QuotaMind" rel="noreferrer" target="_blank">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 3.1 6.4 7.1 1-5.1 5 1.2 7.1-6.3-3.3-6.3 3.3 1.2-7.1-5.1-5 7.1-1Z"/></svg>
+      GitHub
+    </a>
+  </div>
+</header>
+<main>
+  <div class="line top">
+    <nav aria-label="Demo">
+      <button data-view="route" data-t="routes" aria-controls="route" aria-pressed="true"></button>
+      <button data-view="trend" data-t="trends" aria-controls="trend" aria-pressed="false"></button>
+      <button data-view="quota" data-t="quotas" aria-controls="quota" aria-pressed="false"></button>
+    </nav>
+    <span class="pretitle" data-t="sample"></span>
+  </div>
+  <div class="intro">
+    <h1 id="title"></h1>
+    <p id="description"></p>
+  </div>
+  <noscript>请启用 JavaScript 查看交互演示。 Enable JavaScript to try QuotaMind.</noscript>
+  <section id="route">
+    <div class="grid">
+      <article class="panel">
+        <div class="banner sky">
+          <h2>Google Antigravity</h2>
+          <p data-t="client"></p>
+        </div>
+        <div class="wrap">
+          <div class="line summary"><h3 id="total"></h3><span class="minor" id="tokens"></span></div>
+          <div class="metrics" id="routes"></div>
+          <div class="history">
+            <h3 data-t="path"></h3>
+            <div class="run" id="history"></div>
+          </div>
+        </div>
+      </article>
+      <article class="panel">
+        <div class="banner rose">
+          <h2 data-t="gemini"></h2>
+          <p data-t="today"></p>
+          <svg viewBox="0 0 40 40" aria-hidden="true"><path fill="white" d="M20 0Q22 18 40 20Q22 22 20 40Q18 22 0 20Q18 18 20 0"/></svg>
+        </div>
+        <div class="wrap">
+          <div id="web"></div>
+          <p id="web-note" data-t="webNote"></p>
+        </div>
+      </article>
+    </div>
+    <div class="line" id="session-tools">
+      <span id="announce" role="status"></span>
+      <div class="group">
+        <button class="link" id="undo" data-t="undo" disabled></button>
+        <button class="link" id="reset" data-t="reset" disabled></button>
+      </div>
+    </div>
+  </section>
+  <section id="trend" class="grid" hidden>
+    <article class="panel">
+      <div class="wrap">
+        <div class="line bar-title">
+          <div>
+            <h2 data-t="daily"></h2>
+            <span class="range-total" id="range"></span>
+          </div>
+          <div class="scope">
+            <button data-days="7" data-t="week"></button>
+            <button data-days="30" data-t="month"></button>
+          </div>
+        </div>
+        <div class="bars" id="bars"></div>
+        <div class="line axis"><span id="first"></span><span>07/30</span></div>
+        <p id="inspect" role="status"></p>
+      </div>
+    </article>
+    <article class="panel">
+      <div class="wrap">
+        <h2 data-t="share"></h2>
+        <div class="donut" id="donut" aria-hidden="true"><b id="period"></b></div>
+        <div id="legend"></div>
+      </div>
+    </article>
+  </section>
+  <section id="quota" class="pool-grid" hidden></section>
+</main>
+<footer>
+  <p data-t="privacy"></p>
+  <a class="action primary" id="start" data-t="start" href="https://github.com/louieshadow1/QuotaMind#从源码运行" target="_blank" rel="noreferrer">查看源码与安装步骤 ↗</a>
+</footer>
+
+<script id="model">
+'use strict';
+// Each entry is [source, token delta]. Web counters never contribute to native totals.
+function createSession() {
+  const initial = [[0, 42], [1, 21], [2, 41], [0, 50]];
+  const history = [];
+  function snapshot() {
+    const counts = [0, 0, 0, 8, 2, 3];
+    const tokens = [0, 0, 0];
+    const path = [];
+    for (const [index, delta] of [...initial, ...history]) {
+      counts[index]++;
+      if (index < 3) {
+        tokens[index] += delta;
+        path.push(index);
+      }
+    }
+    return { counts, tokens, path, changed: !!history.length };
+  }
+  return {
+    snapshot,
+    add(index) {
+      if (!Number.isInteger(index) || index < 0 || index > 5) throw new RangeError('source');
+      history.push([index, [46, 21, 41, 0, 0, 0][index]]);
+    },
+    undo() { history.pop(); },
+    reset() { history.length = 0; }
+  };
+}
+
+// A separate, fixed month. Both charts always share one range and one denominator.
+function statistics(days) {
+  if (days !== 7 && days !== 30) throw new RangeError('days');
+  const daily = [38, 49, 34, 48, 58, 75, 40, 36, 57, 70, 88, 86, 68, 62, 39,
+    35, 57, 58, 76, 103, 121, 90, 71, 63, 84, 67, 114, 93, 72, 88];
+  const rows = daily.map((weight, i) => {
+    const data = [36, 22, 18, 11, 4].map((base, j) =>
+      weight * (base + (i * 7 + j * 5) % (11 - j)) * 100);
+    return { date: '07/' + String(i + 1).padStart(2, '0'), data, total: sum(data) };
+  }).slice(-days);
+  const total = sum(rows.map(row => row.total));
+  const amounts = rows[0].data.map((_, i) => sum(rows.map(row => row.data[i])));
+  let at = 0;
+  const segments = amounts.map(amount => {
+    const start = at;
+    at += amount;
+    return { from: start / total * 100, to: at / total * 100, amount };
+  });
+  // Allocate whole tenths by largest remainder so the visible legend adds to 100.0%.
+  const tenths = amounts.map(amount => Math.floor(amount * 1000 / total));
+  const order = amounts.map((amount, i) => ({i, remainder: amount * 1000 % total}))
+    .sort((a, b) => b.remainder - a.remainder);
+  for (const {i} of order.slice(0, 1000 - sum(tenths))) tenths[i]++;
+  return { total, rows, segments, tenths };
+}
+function sum(values) { return values.reduce((a, b) => a + b, 0); }
+</script>
+<script id="interface">
+'use strict';
+const words = {
+  routes: ['模型路由', 'Routes'], trends: ['用量趋势', 'Usage'], quotas: ['剩余额度', 'Quotas'],
+  sample: ['交互演示 · 仅使用示例数据', 'Interactive demo · Sample data only'],
+  routeTitle: ['切换模型后，<span>用量算给谁？</span>', 'Switch models. <span>See which counter moves.</span>'],
+  routeText: ['点击任一模型，模拟在同一段对话里再发一次请求。再试试 Gemini 网页端，看看哪一栏会变。', 'Click a model to send a sample request in the same chat. Then try Gemini web and see which counts change.'],
+  trendTitle: ['这段时间，<span>Token 都花在哪儿了？</span>', 'Where did <span>your tokens go?</span>'],
+  trendText: ['切换 7 天或 30 天，点柱子查看当天明细。这组示例历史独立于刚才的模拟对话。', 'Choose 7 or 30 days, then pick a bar to inspect a day. This sample month is separate from the chat simulation.'],
+  quotaTitle: ['下一次重置前，<span>还剩多少？</span>', 'How much is left <span>before the next reset?</span>'],
+  quotaText: ['同一模型池可能同时受两个时间窗口限制。下面是一个固定时刻的示例，进度条表示剩余额度。', 'Two limits can apply to the same pool. The bars show remaining quota at a fixed point in time.'],
+  client: ['客户端 · 编排器模型路由', 'Client · Orchestrator routes'],
+  native: ['反重力原生', 'Native'], path: ['最近的路由记录', 'Recent requests'],
+  gemini: ['Gemini 网页端', 'Gemini web'], today: ['今日记账', 'Today’s activity'],
+  prompts: ['对话', 'Prompts'], images: ['图像生成', 'Images'],
+  webNote: ['网页次数单独记录，不计入反重力客户端。', 'Web activity stays separate from Antigravity client requests.'],
+  hint: ['点卡片上的 + 试一次', 'Try any + button'], undo: ['撤销', 'Undo'], reset: ['重置', 'Reset'],
+  undone: ['已撤销上一次操作', 'Last change undone'], cleared: ['已恢复示例数据', 'Sample restored'],
+  daily: ['每日总用量', 'Daily tokens'], week: ['7 天', '7 days'], month: ['30 天', '30 days'],
+  share: ['来源占比', 'Share by source'], five: ['5 小时', '5 hours'], seven: ['7 天', '7 days'],
+  low: ['偏紧', 'Running low'], ok: ['充足', 'Available'],
+  privacy: ['演示不读取本机账号。所有操作只在当前页面生效，刷新即可重置。', 'No account access. Changes only affect this tab and reset on reload.'],
+  start: ['查看源码与安装步骤 ↗', 'Get QuotaMind on GitHub ↗']
+};
+const $ = id => document.getElementById(id);
+const all = selector => [...document.querySelectorAll(selector)];
+const session = createSession();
+const requested = new URLSearchParams(location.search).get('lang');
+let en = requested === 'en' || (requested !== 'zh' && !/^zh/i.test(navigator.language));
+let view = 'route', days = 30, selected = 29;
+const text = key => words[key][en ? 1 : 0];
+const names = () => [text('native'), 'Codex', 'OpenCode Go', text('prompts'), 'Deep Research', text('images')];
+const tones = ['native', 'codex', 'go'];
+const colors = ['codex', 'deep', 'go', 'native', 'web'];
+const services = () => ['Codex', 'DeepSeek', 'OpenCode Go', 'Antigravity', text('gemini')];
+const number = n => n.toLocaleString('en-US');
+const tone = name => 'var(--' + name + ')';
+const plus = '<span class="plus" aria-hidden="true">+</span>';
+function setupCounters() {
+  $('routes').innerHTML = names().slice(0, 3).map((label, i) =>
+    '<button class="metric" style="--tone:' + tone(tones[i]) + '" data-index="' + i + '">' +
+    '<span class="name"><i class="dot"></i>' + label + '</span><strong></strong><small></small>' + plus + '</button>'
+  ).join('');
+  $('web').innerHTML = names().slice(3).map((label, i) =>
+    '<button class="web-row" data-index="' + (i + 3) + '"><span>' + label + '</span><strong></strong>' + plus + '</button>'
+  ).join('');
+  all('[data-index]').forEach(button => button.onclick = () => {
+    const i = Number(button.dataset.index);
+    session.add(i);
+    renderSession(names()[i] + ' +1');
+  });
+  renderSession();
+}
+function renderSession(message = text('hint')) {
+  const { counts, tokens, path, changed } = session.snapshot();
+  all('[data-index]').forEach((button, i) => {
+    button.querySelector('strong').textContent = counts[i];
+    if (i < 3) button.querySelector('small').textContent = number(tokens[i]) + ' tokens';
+    button.setAttribute('aria-label', names()[i] + ' +1 · ' + counts[i] + (i < 3 ? ' · ' + tokens[i] + ' tokens' : ''));
+  });
+  $('total').textContent = en ? path.length + ' client requests' : '客户端共 ' + path.length + ' 次请求';
+  $('tokens').textContent = number(sum(tokens)) + ' tokens';
+  const pathNames = [en ? 'Native' : '原生', 'Codex', 'Go'];
+  $('history').innerHTML = (path.length > 5 ? '<i>…</i>' : '') + path.slice(-5).map(i =>
+    '<span style="--tone:' + tone(tones[i]) + '">' + pathNames[i] + '</span>'
+  ).join('<i aria-hidden="true">→</i>');
+  $('undo').disabled = $('reset').disabled = !changed;
+  $('announce').textContent = message;
+}
+$('undo').onclick = () => { session.undo(); renderSession(text('undone')); };
+$('reset').onclick = () => { session.reset(); renderSession(text('cleared')); };
+
+function renderTrend() {
+  const { rows, total, segments, tenths } = statistics(days);
+  const highest = Math.max(...rows.map(row => row.total));
+  all('[data-days]').forEach(button => button.setAttribute('aria-pressed', Number(button.dataset.days) === days));
+  $('range').textContent = number(total) + ' tokens';
+  $('first').textContent = rows[0].date;
+  $('bars').innerHTML = rows.map((row, i) =>
+    '<button class="bar" aria-label="' + row.date + ' · ' + number(row.total) + ' tokens" data-day="' + i + '">' +
+    row.data.map((value, j) => '<i style="--tone:' + tone(colors[j]) + ';height:' + (value / highest * 96) + '%"></i>').join('') +
+    '</button>'
+  ).join('');
+  function inspect(index) {
+    selected = index;
+    const row = rows[index];
+    all('.bar').forEach((button, i) => button.setAttribute('aria-pressed', i === index));
+    $('inspect').innerHTML = '<b>' + row.date + ' · ' + number(row.total) + ' tokens</b><br>' +
+      row.data.map((n, i) => services()[i] + ' ' + number(n)).join(' · ');
+  }
+  all('.bar').forEach((button, i) => button.onclick = () => inspect(i));
+  inspect(selected);
+  $('period').textContent = text(days === 30 ? 'month' : 'week');
+  $('donut').style.background = 'conic-gradient(' + segments.map((s, i) =>
+    tone(colors[i]) + ' ' + s.from + '% ' + s.to + '%').join(',') + ')';
+  $('legend').innerHTML = segments.map((s, i) =>
+    '<div class="line share" style="--tone:' + tone(colors[i]) + '"><span><i class="dot"></i>' +
+    services()[i] + '</span><span>' + (tenths[i] / 10).toFixed(1) + '%</span></div>'
+  ).join('');
+}
+all('[data-days]').forEach(button => button.onclick = () => {
+  days = Number(button.dataset.days);
+  selected = days - 1;
+  renderTrend();
+});
+function renderQuota() {
+  const pools = [
+    ['Antigravity · Gemini', 80, 60, '2h 10m', '4d 6h'],
+    ['Antigravity · Claude / GPT', 40, 25, '1h 12m', '2d 5h'],
+    ['Codex', 72, 54, '2h 10m', '3d 8h'],
+    [text('gemini'), 80, 64, '3h 40m', '5d 4h']
+  ];
+  $('quota').innerHTML = pools.map(([name, short, week, first, next]) => {
+    const low = Math.min(short, week) < 50;
+    const windows = [short, week].map((remaining, i) => {
+      const interval = i === 0 ? first : next;
+      const reset = en ? 'Resets in ' + interval : interval.replace('d',' 天').replace('h',' 小时').replace('m',' 分') + ' 后重置';
+      return '<div class="window">' + text(i === 0 ? 'five' : 'seven') + '<b>' + remaining + '%</b>' +
+        '<div class="meter"><i style="width:' + remaining + '%"></i></div><small>' + reset + '</small></div>';
+    });
+    return '<article class="panel" style="--tone:' + tone(low ? 'codex' : 'go') + '"><div class="wrap">' +
+      '<div class="pool-head"><h2>' + name + '</h2><small>' + text(low ? 'low' : 'ok') + '</small></div>' +
+      '<div class="windows">' + windows.join('') + '</div></div></article>';
+  }).join('');
+}
+function show(next) {
+  view = next;
+  all('[data-view]').forEach(button => {
+    const active = button.dataset.view === view;
+    button.setAttribute('aria-pressed', active);
+    $(button.dataset.view).hidden = !active;
+  });
+  $('title').innerHTML = text(view + 'Title');
+  $('description').textContent = text(view + 'Text');
+}
+function language() {
+  document.documentElement.lang = en ? 'en' : 'zh-CN';
+  document.title = en ? 'QuotaMind · Interactive demo' : '额度一念 · 交互演示';
+  $('brand').innerHTML = en ? 'QuotaMind <small>额度一念</small>' : '额度一念 <small>QuotaMind</small>';
+  $('lang').textContent = en ? '简体中文' : 'English';
+  $('lang').lang = en ? 'zh-CN' : 'en';
+  $('start').href = 'https://github.com/louieshadow1/QuotaMind' +
+    (en ? '/blob/main/README.en.md#run-from-source' : '#从源码运行');
+  all('[data-t]').forEach(node => node.textContent = text(node.dataset.t));
+  setupCounters();
+  renderTrend();
+  renderQuota();
+  show(view);
+}
+all('[data-view]').forEach(button => button.onclick = () => show(button.dataset.view));
+$('lang').onclick = () => { en = !en; language(); };
+language();
+</script>
+</body>
+</html>
