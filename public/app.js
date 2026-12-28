@@ -45,6 +45,17 @@ const DEVICE_LOGIN_TERMINAL = ['success', 'failed', 'expired', 'cancelled'];
 let deviceLoginSession = null;
 let deviceLoginTimer = null;
 
+/* 自动刷新节拍：服务端 refreshSeconds（buildSnapshot 下限 10s，默认 60s）。
+   页面隐藏时暂停一切定时轮询，回到可见时立即补一次刷新。 */
+const MIN_REFRESH_SECONDS = 10;
+function refreshDelayMs(data) {
+  const seconds = Number(data && data.refreshSeconds);
+  return Math.max(MIN_REFRESH_SECONDS, Number.isFinite(seconds) && seconds > 0 ? seconds : 60) * 1000;
+}
+function pageHidden() {
+  return typeof document !== 'undefined' && document.hidden === true;
+}
+
 const state = {
   data: null,
   usage: null,
@@ -53,10 +64,13 @@ const state = {
   dailyFailed: false,
   goModels: null,
   goSelection: null,
+  agSelection: null,
+  gwSelection: null,
   config: null,
   loading: false,
   auto: true,
   nextAt: 0,
+  byomOpen: false,
   windowExpand: new Set()
 };
 /* ── H4 主题：配色自定义（应用 / 交互 / 缓存）──────────────────────────
@@ -398,6 +412,16 @@ function syncThemeControls() {
     for (const key of THEME_MODULE_KEYS) preview.style.setProperty(THEME_MODULE_VARS[key], vars[THEME_MODULE_VARS[key]] || DEFAULT_MODULE_COLORS[key] || '');
     preview.title = '当前：' + themeSummaryText();
   }
+  syncSidebarThemeToggle(effectiveMode);
+}
+
+function syncSidebarThemeToggle(mode = document.documentElement.dataset.mode) {
+  const btn = document.querySelector('#sidebar-theme-toggle');
+  if (!btn) return;
+  const dark = mode === 'dark';
+  btn.title = dark ? '切换为浅色模式' : '切换为深色模式';
+  btn.setAttribute('aria-label', btn.title);
+  btn.replaceChildren(quotaIcon(dark ? 'Sun' : 'Moon'));
 }
 
 function restorePendingTheme() {
@@ -575,6 +599,8 @@ function moduleColor(kind, fallback) {
   if (kind === 'deepseek') return themeColor('--mod-deepseek', fallback || DEFAULT_MODULE_COLORS.deepseek);
   if (kind === 'opencode-go' || kind === 'opencode') return themeColor('--mod-opencode', fallback || DEFAULT_MODULE_COLORS.opencodeGo);
   if (kind === 'relay') return themeColor('--mod-relay', fallback || DEFAULT_MODULE_COLORS.relay);
+  if (kind === 'antigravity') return document.documentElement.dataset.mode === 'dark' ? '#7baaf7' : '#2563eb';
+  if (kind === 'gemini-web' || kind === 'geminiWeb') return document.documentElement.dataset.mode === 'dark' ? '#c084fc' : '#7c3aed';
   return themeColor('--mod-other', fallback || DEFAULT_MODULE_COLORS.other);
 }
 
@@ -733,6 +759,9 @@ function usagePalette() {
   const codex = moduleColor('codex', '#c15f3c');
   const deepseek = moduleColor('deepseek', '#bb8a52');
   const opencode = moduleColor('opencode', '#7e8f6b');
+  const dark = document.documentElement.dataset.mode === 'dark';
+  const antigravity = dark ? '#7baaf7' : '#2563eb';
+  const geminiWeb = dark ? '#c084fc' : '#7c3aed';
   return {
     codex: [
       [codex, mixThemeHex(codex, '#ffffff', 0.26) || codex],
@@ -740,21 +769,46 @@ function usagePalette() {
       [deepseek, mixThemeHex(deepseek, '#ffffff', 0.26) || deepseek]
     ],
     deepseek: [deepseek, mixThemeHex(deepseek, '#ffffff', 0.26) || deepseek],
-    opencode: [opencode, mixThemeHex(opencode, '#ffffff', 0.2) || opencode]
+    opencode: [opencode, mixThemeHex(opencode, '#ffffff', 0.2) || opencode],
+    antigravity: [antigravity, mixThemeHex(antigravity, '#ffffff', 0.24) || antigravity],
+    geminiWeb: [geminiWeb, mixThemeHex(geminiWeb, '#ffffff', 0.24) || geminiWeb]
   };
 }
 
-function usageBreakdownItem(name, value, metaLeft, share, palette, exactTokens) {
+// 图标只反映显示渠道。订阅和金额仍使用原始账号及路由。
+function providerMark(channel) {
+  if (channel === 'opencode' || channel === 'opencodeOther') return openCodeMark();
+  const className = {
+    codex: 'openai-mark', deepseek: 'deepseek-mark', 'deepseek-platform': 'deepseek-mark',
+    antigravity: 'google-emblem ag-icon', geminiWeb: 'google-emblem gemini-icon'
+  }[channel];
+  if (!className) return null;
+  const icon = el('i', className);
+  icon.setAttribute('aria-hidden', 'true');
+  return icon;
+}
+
+function overviewAmount(node, text) {
+  const parts = /^(.*) ([万亿])$/.exec(text);
+  if (parts) node.append(parts[1], ' ', el('span', 'ub-unit', parts[2]));
+  else node.textContent = text;
+  return node;
+}
+
+function usageBreakdownItem(channel, name, value, metaLeft, share, palette, tag = '') {
   const item = el('div', 'ub-item');
-  if (exactTokens !== undefined && exactTokens !== null && Number.isFinite(Number(exactTokens))) {
-    item.title = `精确值：${Number(exactTokens).toLocaleString('en-US')} tokens`;
+  item.dataset.seriesKey = channel + 'Tokens';
+  if (value != null && Number.isFinite(Number(value))) {
+    item.title = `精确值：${Number(value).toLocaleString('en-US')} tokens`;
   }
   const color = palette[0];
   item.style.setProperty('--ub-color', color);
   item.style.setProperty('--ub-color2', palette[1] || color);
-  item.style.setProperty('--ub-tint', `${color}22`);
-  item.append(el('div', 'ub-name', name));
-  item.append(el('div', 'ub-value', value == null ? '—' : fmtTokens(value)));
+  const head = el('div', 'ub-name');
+  head.append(providerMark(channel), el('span', 'ub-label', name));
+  if (tag) head.append(el('span', 'ub-tag', tag));
+  item.append(head);
+  item.append(overviewAmount(el('div', 'ub-value'), value == null ? '—' : fmtTokens(value)));
   // 不在数值与「亿、万」之间换行。
   const meta = metaLeft.replace(/(\d) (?=[亿万])/g, '$1\u00a0');
   item.append(el('div', 'ub-meta', meta), el('span', 'ub-share', fmtShare(share)));
@@ -764,6 +818,46 @@ function usageBreakdownItem(name, value, metaLeft, share, palette, exactTokens) 
   bar.append(fill);
   item.append(bar);
   return item;
+}
+
+// 只读与总览相同的逐日归档，每条线按本渠道峰值缩放。累计及进度条不参与绘图。
+function updateChannelTrends(days) {
+  const ready = !state.dailyFailed && days.length >= 2 && days.every(({ date }, i) =>
+    i === 0 || Date.parse(date) - Date.parse(days[i - 1].date) === 86400000);
+  for (const item of usageCardsEl.querySelectorAll('.ub-item[data-series-key]')) {
+    item.querySelector('.ub-trend')?.remove();
+    item.querySelector('.ub-window')?.remove();
+    if (!ready) continue;
+    const key = item.dataset.seriesKey;
+    const values = days.map(d => d[key]);
+    if (values.some(v => !Number.isSafeInteger(v) || v < 0)) continue;
+    const peak = Math.max(...values);
+    if (!peak) continue;
+    const trend = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    trend.setAttribute('class', 'ub-trend');
+    trend.setAttribute('viewBox', '0 0 96 26');
+    trend.setAttribute('role', 'img');
+    const title = document.createElementNS(trend.namespaceURI, 'title');
+    title.textContent = `${dateSpan(days)} · 按日归档 · 峰值 ${fmtTokens(peak)} tokens`;
+    trend.setAttribute('aria-label', title.textContent);
+    const line = document.createElementNS(trend.namespaceURI, 'polyline');
+    const points = values.map((v, i) => `${(2 + i * 92 / (values.length - 1)).toFixed(1)},${(24 - 21 * v / peak).toFixed(1)}`).join(' ');
+    line.setAttribute('points', points);
+    const area = document.createElementNS(trend.namespaceURI, 'polygon');
+    area.setAttribute('points', `2,24 ${points} 94,24`);
+    trend.append(title, area, line);
+    item.querySelector('.ub-name').append(trend);
+    // 没有账号明细的单渠道补上图表区间和最近一次记录，不改变累计值。
+    const meta = item.querySelector('.ub-meta');
+    if (meta.classList.contains('ub-accounts') || !['deepseekTokens', 'geminiWebTokens'].includes(key)) continue;
+    const recent = el('div', 'ub-window');
+    const sum = values.reduce((n, v) => n + v, 0);
+    const last = days[values.findLastIndex(v => v > 0)].date;
+    recent.title = `${dateSpan(days)} · 按日归档 ${sum.toLocaleString('zh-CN')} tokens`;
+    recent.append(el('span', '', `近 ${days.length} 天用量`), el('span', 'ub-account-value', fmtTokens(sum)),
+      el('span', '', '最近活跃日'), el('span', 'ub-account-value', last));
+    meta.append(recent);
+  }
 }
 
 function fmtShare(percent) {
@@ -877,6 +971,7 @@ function recordedTokens(channel) {
 }
 
 function recordedGoTokens(channel, other) {
+  if (channel?.scope === 'subscriptions') return recordedTokens(channel);
   // OpenCode 的聚合包含其它路由。按唯一来源求和，避免重复订阅重复计数。
   const providers = Object.values(channel?.providers || {});
   const aggregate = providers.length
@@ -895,12 +990,244 @@ function recordedStat(label, value, description) {
   return stat;
 }
 
+// 只展示本机能确认的来源，不把路由金额或 token 再加到账户合计中。
+function renderByomBreakdown() {
+  const summaryCard = usageCardsEl.querySelector?.('.usage-summary') || null;
+  let box = (summaryCard && summaryCard.querySelector?.('#byom-breakdown')) || document.querySelector('#byom-breakdown');
+  const usage = state.usage;
+  const recorded = usage && recordedUsage(usage);
+  const { codex, opencode, antigravity } = recorded || {};
+  const cx = codex?.byom;
+  const go = opencode?.byom;
+  if (!cx?.requests && !go?.requests) {
+    box?.remove?.();
+    state.byomOpen = false;
+    return;
+  }
+  let needsMount = false;
+  if (box) {
+    state.byomOpen = Boolean(box.open);
+    if (summaryCard && box.parentNode && box.parentNode !== summaryCard) {
+      box.remove?.();
+      box = null;
+    }
+  }
+  const previous = box;
+  const restoreFocus = Boolean(previous && previous.querySelector('summary') === document.activeElement);
+  if (!box) {
+    box = el('details', 'byom-breakdown');
+    box.id = 'byom-breakdown';
+    box.open = Boolean(state.byomOpen);
+    if (typeof box.addEventListener === 'function') {
+      box.addEventListener('toggle', () => { state.byomOpen = Boolean(box.open); });
+    }
+    needsMount = true;
+  }
+  const fmt = n => Number(n || 0).toLocaleString('zh-CN');
+  const short = typeof fmtTokens === 'function' ? fmtTokens : n => fmt(n);
+  const palette = typeof usagePalette === 'function' ? usagePalette() : null;
+  const amountNodeSafe = (tag, className, text) =>
+    typeof overviewAmount === 'function' ? overviewAmount(el(tag, className), text) : el(tag, className, text);
+  const iconOf = channel => (typeof providerMark === 'function' ? providerMark(channel) : null);
+  const palColor = (entry, fallback) => {
+    const c = Array.isArray(entry) ? entry[0] : entry;
+    return typeof c === 'string' ? c : fallback;
+  };
+  const cxColor = palColor(palette?.codex?.[0], '#c15f3c');
+  const goColor = palColor(palette?.opencode?.[0], '#7e8f6b');
+  const agColor = palColor(palette?.antigravity?.[0], '#2563eb');
+  const routeCards = [];
+  const routeCard = ({ color, channel, title, count, amount, exact, note, pairs, extraPairs }) => {
+    const card = el('section', 'byom-route');
+    card.style?.setProperty('--route-color', color);
+    const head = el('div', 'byom-route-head');
+    const nameWrap = el('div', 'byom-route-title');
+    const icon = iconOf(channel);
+    if (icon) nameWrap.append(icon);
+    nameWrap.append(el('h3', '', title));
+    head.append(nameWrap, el('span', 'ub-tag', fmt(count) + ' 次'));
+    const metric = el('div', 'byom-route-metric');
+    metric.append(amountNodeSafe('strong', '', short(amount)), el('span', 'byom-exact', fmt(exact) + ' tokens'));
+    card.append(head, metric, el('p', 'byom-route-note', note));
+    const list = el('div', 'byom-route-pairs');
+    for (const [label, value] of pairs) {
+      const line = el('div', 'byom-route-pair');
+      line.append(el('span', '', label), el('b', '', fmt(value)));
+      list.append(line);
+    }
+    for (const [label, value] of extraPairs || []) {
+      const line = el('div', 'byom-route-pair byom-route-pair-muted');
+      line.append(el('span', '', label), el('b', '', fmt(value)));
+      list.append(line);
+    }
+    if (pairs.length || (extraPairs && extraPairs.length)) card.append(list);
+    return card;
+  };
+  const modelPairs = route => (route.models || []).map(m => [m.model, m.total]);
+  if (cx?.requests) {
+    routeCards.push(routeCard({
+      color: cxColor, channel: 'codex', title: 'Codex 路由',
+      count: cx.requests, amount: cx.tokens.total, exact: cx.tokens.total,
+      note: cx.includedInLocal ? '计入本机估算' : (cx.accountName ? '已登记至 ' + cx.accountName + '，账户累计不再加一次' : '仅列来源，账户累计不再加一次'),
+      pairs: modelPairs(cx)
+    }));
+  }
+  if (go?.requests) {
+    const goTarget = go.subscriptionId
+      ? goAccount({ name: go.subscriptionName, subscription: go.subscriptionId }).label
+      : '';
+    routeCards.push(routeCard({
+      color: goColor, channel: 'opencode', title: 'OpenCode Go 路由',
+      count: go.requests, amount: go.tokens.total, exact: go.tokens.total,
+      note: goTarget ? '已登记至 ' + goTarget + ' 订阅，计入 Go 合计' : '计入 Go 合计，未绑定到具体订阅',
+      pairs: modelPairs(go)
+    }));
+  }
+  let nativeLive = null;
+  let nativeTotal = 0;
+  if (antigravity) {
+    const pools = Object.values(antigravity.byPool || {});
+    const poolSum = pools.reduce((n, p) => n + Number(p?.total || 0), 0);
+    nativeTotal = recorded.antigravityTokens;
+    if (pools.length && poolSum <= nativeTotal) {
+      nativeLive = poolSum;
+      routeCards.push(routeCard({
+        color: agColor, channel: 'antigravity', title: '反重力原生',
+        count: antigravity.requests || 0, amount: nativeLive, exact: nativeLive,
+        note: '仅列本机可读记录，历史归档单独保留',
+        pairs: [],
+        extraPairs: [
+          ['归档比本机多', nativeTotal - nativeLive],
+          ['含历史归档', nativeTotal]
+        ]
+      }));
+    }
+  }
+  const summary = el('summary', 'byom-summary');
+  const title = el('span', 'byom-title');
+  const titleIcon = iconOf('antigravity');
+  if (titleIcon) title.append(titleIcon);
+  title.append(el('span', '', '反重力分账与核对'));
+  const chips = el('span', 'byom-chips');
+  const addChip = (color, name, value, exact) => {
+    const chip = el('span', 'byom-chip');
+    chip.title = name + '：' + fmt(exact) + ' tokens';
+    const dot = el('i', 'byom-dot');
+    if (dot.style) dot.style.backgroundColor = color;
+    chip.append(dot, name + ' ', el('b', '', short(value)));
+    chips.append(chip);
+  };
+  if (cx?.requests) addChip(cxColor, 'Codex 路由', cx.tokens.total, cx.tokens.total);
+  if (go?.requests) addChip(goColor, 'Go 路由', go.tokens.total, go.tokens.total);
+  if (nativeLive != null) addChip(agColor, '原生本机', nativeLive, nativeLive);
+  summary.append(title, chips, el('span', 'byom-toggle'));
+  const body = el('div', 'byom-body');
+  const routes = el('div', 'byom-routes');
+  routes.append(...routeCards);
+  body.append(routes);
+  const notes = el('div', 'byom-notes');
+  const note = text => notes.append(el('p', '', text));
+  const unit = state.usageFailed ? '累计更新失败，沿用上次数据' : '单位为 token';
+  const stale = codex?.accounts?.filter(a => a.cached) || [];
+  const extra = stale.length ? '，含 ' + stale.length + ' 个历史快照' : '';
+  note(unit + (cx && !cx.includedInLocal ? '。Codex 账户累计 ' + fmt(recorded.codexTokens) + extra + '。' : '。'));
+  const daily = state.dailyData;
+  const first = daily?.history?.firstDate;
+  if (!state.usageFailed && !state.dailyFailed && first && daily.series?.[0]?.date <= first && daily.totals) {
+    const labels = { codexTokens:'Codex', deepseekTokens:'DeepSeek', opencodeTokens:'OpenCode Go',
+      opencodeOtherTokens:'其它路由', antigravityTokens:'反重力原生', geminiWebTokens:'Gemini 网页' };
+    const provisional = daily.series.reduce((n, d) => n + (d.codexByomLocal ? d.codexByomTokens || 0 : 0), 0);
+    const deltas = Object.entries(labels).map(([key, label]) => {
+      const amount = Number(daily.totals[key] || 0) - recorded[key];
+      if (key === 'codexTokens' && amount === provisional && provisional > 0) label += ' 本机估算';
+      return { label, amount };
+    }).filter(d => d.amount);
+    if (deltas.length) {
+      const gap = deltas.reduce((n, d) => n + d.amount, 0);
+      const titleText = gap ? '全部按日归档比累计' + (gap > 0 ? '多 ' : '少 ') + fmt(Math.abs(gap)) : '归档和累计合计相同';
+      note(titleText + '，差额来自 ' + deltas.map(d => d.label + (d.amount > 0 ? ' +' : ' −') + fmt(Math.abs(d.amount))).join(' 和 ') + '。');
+    }
+  }
+  if (opencode?.partial || opencode?.claw?.partial) note('部分本机用量暂时无法核对。');
+  const subs = opencode?.subs?.filter(s => s.provider) || [];
+  if (go?.requests && subs.length) {
+    const subsCard = el('section', 'byom-subs-card');
+    const subsHead = el('div', 'byom-subs-head');
+    const goIcon = iconOf('opencode');
+    if (goIcon) subsHead.append(goIcon);
+    subsHead.append(el('h4', '', 'OpenCode Go 各订阅与回执'));
+    const subsTotal = el('span', 'byom-subs-total');
+    subsTotal.append(amountNodeSafe('strong', '', fmt(recorded.opencodeTokens)), ' tokens');
+    subsHead.append(subsTotal);
+    subsCard.append(subsHead);
+    const wrap = el('div', 'byom-table-wrap');
+    const table = el('table', 'byom-table');
+    const header = table.createTHead().insertRow();
+    const hasBoundGoByom = Boolean(go?.subscriptionId && subs.some(s => s.byom?.requests));
+    const columns = hasBoundGoByom
+      ? ['来源', '会话记录', '另计 Claw', '反重力 BYOM', '合计']
+      : ['来源', '会话记录', '另计 Claw', '合计'];
+    for (const label of columns) header.append(el('th', '', label));
+    const tbody = table.createTBody();
+    const cell = (tr, value, isName = false) => {
+      const td = tr.insertCell();
+      if (isName) {
+        const name = el('span', 'byom-sub-name');
+        if (value.icon) name.append(value.icon);
+        name.append(el('span', '', value.label));
+        td.append(name);
+      } else {
+        td.textContent = value;
+      }
+    };
+    for (const s of subs) {
+      const tr = tbody.insertRow();
+      const account = goAccount(s);
+      cell(tr, { label: account.label, icon: typeof goAccountMark === 'function' ? goAccountMark(account.kind) : null }, true);
+      cell(tr, s.status ? '待核对' : fmt(s.dshTokens ?? s.tokens.total));
+      cell(tr, s.claw ? fmt(s.claw.tokens.total) : '—');
+      if (hasBoundGoByom) cell(tr, s.byom ? fmt(s.byom.tokens.total) : '—');
+      cell(tr, s.status ? '—' : fmt(s.tokens.total));
+    }
+    if (!hasBoundGoByom) {
+      const byomRow = tbody.insertRow();
+      cell(byomRow, { label: '反重力 BYOM', icon: iconOf('antigravity') }, true);
+      cell(byomRow, '—');
+      cell(byomRow, '—');
+      cell(byomRow, fmt(go.tokens.total));
+    }
+    wrap.append(table);
+    subsCard.append(wrap);
+    const info = subs.filter(s => s.legacyTokens).map(s =>
+      goAccount(s).label + ' 有 ' + fmt(s.legacyTokens) + ' 个历史 token 仅有汇总。');
+    if (opencode.claw?.unconfirmed) info.push('Claw 有 ' + fmt(opencode.claw.unconfirmed) + ' 条待确认记录，暂未计入。');
+    if (info.length) subsCard.append(el('p', 'byom-subs-note', info.join('')));
+    body.append(subsCard);
+  }
+  body.append(notes);
+  box.replaceChildren(summary, body);
+  if (needsMount) {
+    if (summaryCard) {
+      const footer = summaryCard.querySelector('.usage-stale-line');
+      if (footer && typeof footer.before === 'function') footer.before(box);
+      else summaryCard.append(box);
+    } else if (typeof usageCardsEl.before === 'function') {
+      usageCardsEl.before(box);
+    } else {
+      usageCardsEl.append(box);
+    }
+  }
+  if (restoreFocus) summary.focus?.({ preventScroll: true });
+}
+
 function renderRecentUsage() {
+  renderByomBreakdown();
   const root = usageCardsEl.querySelector('.usage-recent');
   if (!root) return;
   const note = usageCardsEl.querySelector('.usage-asof');
   const data = state.dailyData;
   const days = historySeries(data, '30');
+  updateChannelTrends(days);
   if (!days.length) {
     root.replaceChildren();
     note.textContent = state.dailyFailed ? '每日归档暂时无法读取' : data ? '暂无每日归档' : '正在读取每日归档…';
@@ -967,12 +1294,16 @@ function recordedUsage(data) {
   const deepseek = channels.find((channel) => channel.id === 'deepseek');
   const opencode = channels.find((channel) => channel.id === 'opencode');
   const other = channels.find((channel) => channel.id === 'opencode-other');
+  const antigravity = channels.find((channel) => channel.id === 'antigravity');
+  const geminiWeb = channels.find((channel) => channel.id === 'gemini-web');
   return {
-    codex, deepseek, opencode, other,
+    codex, deepseek, opencode, other, antigravity, geminiWeb,
     codexTokens: recordedTokens(codex),
     deepseekTokens: recordedTokens(deepseek),
     opencodeTokens: recordedGoTokens(opencode, other),
-    opencodeOtherTokens: recordedTokens(other)
+    opencodeOtherTokens: recordedTokens(other),
+    antigravityTokens: recordedTokens(antigravity),
+    geminiWebTokens: recordedTokens(geminiWeb)
   };
 }
 
@@ -1005,11 +1336,20 @@ function renderCodexAmounts(item, accounts, notes) {
     const name = disambiguateAccountName(names[index], account.id, counts);
     const archive = account.source === 'daily-archive' && account.archive;
     const source = archive ? '按日归档' : account.cached ? '累计快照' : '官方累计';
+    const sourceLabel = account.byom?.requests ? source + ' · 含 BYOM' : source;
     const amount = account.lifetimeTokens;
     const row = el('div', 'ub-account');
-    row.append(el('span', 'ub-account-name', name), el('span', '', source),
+    const caption = el('span', 'ub-account-name', name);
+    caption.prepend(el('i', 'ub-source-dot' + (archive || account.cached ? ' archived' : '')));
+    row.append(caption, el('span', '', sourceLabel),
       el('span', 'ub-account-value', fmtTokens(amount)));
     row.title = `${name} · ${source} · ${Number(amount).toLocaleString('en-US')} tokens`;
+    if (account.byom?.requests) {
+      const byomTokens = Number(account.byom.tokens?.total || 0);
+      const models = (account.byom.models || []).map(m => `${m.model} ${Number(m.total || 0).toLocaleString('zh-CN')}`).join(' · ');
+      row.title += ` · 含反重力 BYOM ${account.byom.requests} 次 · ${byomTokens.toLocaleString('zh-CN')} tokens` +
+        (models ? ` · ${models}` : '') + '（已计入官方累计，不重复叠加）';
+    }
     if (archive) {
       const range = `${archive.firstDate} 至 ${archive.lastDate}（${archive.days} 天有记录）`;
       row.title += ` · ${range}`;
@@ -1027,15 +1367,17 @@ function renderUsage(data) {
   const overviewVisible = !usageCardsEl.closest('#usage').hidden;
   const shareVisible = !usageShareEl.closest('#total').hidden && shareScope === 'lifetime';
   if (!overviewVisible && !shareVisible) return;
-  const { codex, deepseek, opencode, other, codexTokens, deepseekTokens,
-    opencodeTokens: goTokens, opencodeOtherTokens: otherTokens } = recordedUsage(data);
+  const { codex, deepseek, opencode, other, antigravity, geminiWeb, codexTokens, deepseekTokens,
+    opencodeTokens: goTokens, opencodeOtherTokens: otherTokens, antigravityTokens, geminiWebTokens } = recordedUsage(data);
   const palette = usagePalette();
   const otherColor = moduleColor('other', '#8c8379');
   const sources = [
     { name: 'Codex', value: codexTokens, color: palette.codex[0][0] },
     { name: 'DeepSeek', value: deepseekTokens, color: palette.deepseek[0] },
     { name: 'OpenCode Go', value: goTokens, color: palette.opencode[0] },
-    { name: 'OpenCode 其它路由', value: otherTokens, color: otherColor }
+    { name: 'OpenCode 其它路由', value: otherTokens, color: otherColor },
+    { name: 'Google Antigravity（客户端）', value: antigravityTokens, color: palette.antigravity[0] },
+    { name: 'Gemini 网页端', value: geminiWebTokens, color: palette.geminiWeb[0] }
   ];
   const totalTokens = sources.reduce((sum, part) => sum + part.value, 0);
   if (shareVisible) {
@@ -1045,12 +1387,15 @@ function renderUsage(data) {
     return;
   }
   const restoreTrendFocus = usageCardsEl.querySelector('.recent-trend') === document.activeElement;
+  const prevByom = usageCardsEl.querySelector('#byom-breakdown');
+  if (prevByom) state.byomOpen = Boolean(prevByom.open);
+  const restoreByomFocus = Boolean(prevByom && prevByom.querySelector('summary') === document.activeElement);
   usageCardsEl.replaceChildren();
   const card = el('article', 'usage-card total usage-summary');
   const top = el('div', 'usage-top');
   top.append(el('span', 'usage-name', '累计用量'), el('span', 'usage-badge', '各渠道合计'));
   card.append(top);
-  const totalEl = el('div', 'usage-total usage-total-big', fmtTokens(totalTokens));
+  const totalEl = overviewAmount(el('div', 'usage-total usage-total-big'), fmtTokens(totalTokens));
   totalEl.append(el('small', '', 'tokens'));
   totalEl.title = `精确值：${Number(totalTokens).toLocaleString('en-US')} tokens（各块按亿四舍五入，逐项相加可能差 0.01）`;
   card.append(totalEl, el('div', 'usage-recent'));
@@ -1059,14 +1404,32 @@ function renderUsage(data) {
   if (codex) {
     const accounts = Array.isArray(codex.accounts) ? codex.accounts : [];
     const item = usageBreakdownItem(
-      accounts.length > 1 ? `Codex（${accounts.length} 个账号合计）` : 'Codex',
+      'codex', 'Codex',
       codexTokens,
       codex.source === 'local' ? '本机会话日志' : '官方累计',
       totalTokens ? (codexTokens / totalTokens) * 100 : 0,
       palette.codex[0],
-      codexTokens
+      accounts.length > 1 ? `${accounts.length} 个账号` : ''
     );
     if (accounts.length) renderCodexAmounts(item, accounts, codexNotes);
+    if (codex.byom?.requests && !codex.byom.accountId) {
+      const meta = item.querySelector('.ub-meta');
+      if (meta) {
+        if (accounts.length === 0) meta.replaceChildren();
+        meta.classList.add('ub-accounts');
+        const byomTokens = Number(codex.byom.tokens.total || 0);
+        const models = (codex.byom.models || []).map(m => `${m.model} ${fmtTokens(m.total)}`).join(' · ');
+        const row = el('div', 'ub-account ub-account-route' + (codex.byom.includedInLocal ? '' : ' ub-account-info'));
+        const caption = el('span', 'ub-account-name', '反重力 BYOM');
+        caption.prepend(providerMark('antigravity'));
+        row.append(caption, el('span', '', codex.byom.includedInLocal ? '本机估算' : '仅列来源'),
+          el('span', 'ub-account-value', fmtTokens(byomTokens)));
+        row.title = `反重力 BYOM 调用 Codex 共 ${codex.byom.requests} 次 · ${byomTokens.toLocaleString('zh-CN')} tokens` +
+          (models ? ` · ${models}` : '') +
+          (codex.byom.includedInLocal ? ' · 已计入本机估算' : ' · 仅列来源，不再加到账户累计');
+        meta.append(row);
+      }
+    }
     if (codex.unavailableAccounts?.length) {
       codexNotes.push(`${codex.unavailableAccounts.join('、')} 缺少累计和按日记录，未计入账号合计。`);
     }
@@ -1082,12 +1445,11 @@ function renderUsage(data) {
       : deepseek.source === 'unavailable' ? '暂无已记录用量'
         : deepseek.source === 'local' ? '本机会话日志' : '旧版统计 · 重开应用后更新';
     const item = usageBreakdownItem(
-      'DeepSeek',
+      'deepseek', 'DeepSeek',
       value,
       basis,
       totalTokens ? (deepseekTokens / totalTokens) * 100 : 0,
-      palette.deepseek,
-      value
+      palette.deepseek
     );
     if (archive?.firstDate) item.title += `\n归档范围：${archive.firstDate} 至 ${archive.lastDate}`;
     breakdown.append(item);
@@ -1097,37 +1459,151 @@ function renderUsage(data) {
   if (opencode) {
     const value = goTokens;
     const subs = Array.isArray(opencode.subs) ? opencode.subs : [];
-    const realSubs = [...new Map(subs.filter((item) => item.provider).map((item) => [item.provider, item])).values()];
-    const split = realSubs.length > 1
-      ? realSubs
-          .map((item) => `${shortGoName(item.name)} ${fmtTokens(item.tokens.total)}`)
-          .join(' · ')
-      : '';
-    const cost = Math.max(0, Number(opencode.costCny || 0) - Number(other?.costCny || 0));
-    const metaLeft = `套餐内 ≈ ¥${cost.toFixed(2)}${split ? ` · ${split}` : ''}`;
+    const realSubs = subs.filter(item => item.provider);
+    if (opencode.byom?.requests && !opencode.byom.subscriptionId) {
+      realSubs.push({ name: '反重力 BYOM', unboundByom: true, tokens: opencode.byom.tokens });
+    }
+    const cost = Math.max(0, Number(opencode.costCny || 0) -
+      (opencode.scope === 'subscriptions' ? 0 : Number(other?.costCny || 0)));
+    const metaLeft = `会话估算 ≈ ¥${cost.toFixed(2)}`;
     const item = usageBreakdownItem(
-      realSubs.length > 1 ? `OpenCode Go（${realSubs.length} 个订阅合计）` : 'OpenCode Go',
+      'opencode', 'OpenCode Go',
       value,
       metaLeft,
       totalTokens ? (value / totalTokens) * 100 : 0,
       palette.opencode,
-      value
+      opencode.byom ? '含反重力 BYOM' : realSubs.length > 1 ? `${realSubs.length} 个订阅` : ''
     );
-    item.querySelector('.ub-name').prepend(openCodeMark());
+    if (realSubs.length) {
+      const meta = item.querySelector('.ub-meta');
+      meta.classList.add('ub-accounts');
+      meta.replaceChildren();
+      for (const sub of realSubs) {
+        const row = el('div', 'ub-account');
+        const account = sub.unboundByom ? null : goAccount({ name: sub.name, subscription: sub.id });
+        const name = account ? account.label : sub.name;
+        const amount = sub.status === 'ambiguous' ? null : sub.tokens.total;
+        const source = sub.unboundByom ? '未绑定订阅' : amount == null ? '归属不明' : sub.claw?.requests && sub.byom?.requests ? '含 Claw · BYOM' :
+          sub.byom?.requests ? '含 BYOM' : sub.claw?.requests ? '含 Claw' :
+          sub.legacyTokens ? '含旧汇总' : '本机会话';
+        const caption = el('span', 'ub-account-name', name);
+        caption.prepend(account ? goAccountMark(account.kind) : providerMark('antigravity'));
+        row.append(caption, el('span', '', source),
+          el('span', 'ub-account-value', amount == null ? '—' : fmtTokens(amount)));
+        if (sub.unboundByom) {
+          const byom = opencode.byom || {};
+          row.classList.add('ub-account-route');
+          const models = (byom.models || []).map(m => `${m.model} ${m.total.toLocaleString('zh-CN')}`).join(' · ');
+          row.title = `${name} · ${byom.requests || 0} 次 · ${Number(sub.tokens?.total || 0).toLocaleString('zh-CN')} tokens` +
+            (models ? ` · ${models}` : '') + ' · 未绑定到具体订阅';
+        } else if (amount != null) {
+          row.title = `${name} · ${amount.toLocaleString('zh-CN')} Token` +
+            (sub.claw?.requests ? ` · 其中 Claw ${sub.claw.tokens.total.toLocaleString('zh-CN')}` : '') +
+            (sub.byom?.requests
+              ? ` · 其中反重力 BYOM ${sub.byom.requests} 次 · ${Number(sub.byom.tokens?.total || 0).toLocaleString('zh-CN')} tokens` +
+                ((sub.byom.models || []).length
+                  ? ' · ' + sub.byom.models.map(m => `${m.model} ${Number(m.total || 0).toLocaleString('zh-CN')}`).join(' · ')
+                  : '')
+              : '');
+        }
+        meta.append(row);
+      }
+      const note = el('span', 'ub-go-cost', metaLeft + (opencode.claw?.requests || opencode.byom ? '（仅 DSH）' : ''));
+      meta.append(note);
+    }
     breakdown.append(item);
   }
   if (other) {
     const value = otherTokens;
     breakdown.append(
       usageBreakdownItem(
-        'OpenCode 其它路由',
+        'opencodeOther', 'OpenCode 其它路由',
         value,
         `未计入 Go 订阅 · 套餐外 ≈ ¥${Number(other.costCny || 0).toFixed(2)}`,
         totalTokens ? (value / totalTokens) * 100 : 0,
-        [otherColor],
-        value
+        [otherColor]
       )
     );
+  }
+  if (antigravity) {
+    const value = antigravityTokens;
+    const archive = antigravity.archive;
+    const parts = [];
+    if (antigravity.sessions > 0) parts.push(`${antigravity.sessions} 个会话`);
+    if (codex?.byom || opencode?.byom) parts.push('已剔除 Codex 和 Go 路由');
+    if (antigravity.requests > 0) parts.push(`${antigravity.requests} 次请求`);
+    if (archive?.days > 0) parts.push(`已记录 ${archive.days} 天`);
+    const source = antigravity.source === 'archive' ? '本机归档' : antigravity.source === 'local-cache' ? '本机缓存' : '本机会话';
+    const meta = value > 0 ? [source, ...parts].join(' · ') : '暂无本机会话记录';
+    const item = usageBreakdownItem(
+      'antigravity', 'Google Antigravity',
+      value > 0 ? value : null,
+      meta,
+      totalTokens ? (value / totalTokens) * 100 : 0,
+      palette.antigravity
+    );
+    item.querySelector('.ub-name').append(el('span', 'channel-surface-pill client', '客户端'));
+    const byPool = antigravity.byPool && typeof antigravity.byPool === 'object' ? antigravity.byPool : null;
+    const poolEntries = byPool
+      ? [
+          ['gemini', 'Gemini 共享池'],
+          ['claude-gpt', 'Claude / 第三方池'],
+          ['other', '其他模型']
+        ].map(([k, label]) => ({ label, tokens: Number(byPool[k]?.total ?? byPool[k]?.tokens ?? byPool[k] ?? 0) })).filter((p) => p.tokens > 0)
+      : [];
+    if (poolEntries.length) {
+      const metaEl = item.querySelector('.ub-meta');
+      if (metaEl) {
+        metaEl.classList.add('ub-accounts');
+        for (const p of poolEntries) {
+          const sub = el('div', 'ub-account');
+          sub.append(el('span', 'ub-account-name', p.label), el('span', '', '本机'), el('span', 'ub-account-value', fmtTokens(p.tokens)));
+          metaEl.append(sub);
+        }
+        const liveTotal = poolEntries.reduce((n, p) => n + p.tokens, 0);
+        const archiveExtra = value - liveTotal;
+        if (archiveExtra > 0) {
+          const sub = el('div', 'ub-account ub-account-route ub-account-info');
+          sub.append(el('span', 'ub-account-name', '历史归档'), el('span', '', '仅归档'), el('span', 'ub-account-value', fmtTokens(archiveExtra)));
+          sub.title = `历史归档中另有 ${archiveExtra.toLocaleString('zh-CN')} tokens 不在本机实时池内`;
+          metaEl.append(sub);
+        }
+      }
+    }
+    breakdown.append(item);
+  }
+  if (geminiWeb) {
+    const value = geminiWebTokens;
+    const planText = geminiWeb.plan === 'ultra' ? 'AI Ultra' : geminiWeb.plan === 'free' ? 'Free' : 'AI Pro';
+    const parts = [planText];
+    if (geminiWeb.requests > 0) parts.push(`累计 ${geminiWeb.requests} 次`);
+    if (geminiWeb.sessions > 0) parts.push(`${geminiWeb.sessions} 天有记录`);
+    parts.push(geminiWeb.source === 'archive' ? '本地归档估算' :
+      geminiWeb.source === 'userscript' ? '脚本估算' : value ? '本地估算' : '未记录 Token');
+    const item = usageBreakdownItem(
+      'geminiWeb', 'Gemini',
+      value > 0 ? value : null,
+      parts.join(' · '),
+      totalTokens ? (value / totalTokens) * 100 : 0,
+      palette.geminiWeb
+    );
+    item.querySelector('.ub-name').append(el('span', 'channel-surface-pill web', '网页端'));
+    const gwAccounts = Array.isArray(geminiWeb.accounts) ? geminiWeb.accounts : [];
+    if (gwAccounts.length >= 2) {
+      const metaEl = item.querySelector('.ub-meta');
+      if (metaEl) {
+        metaEl.classList.add('ub-accounts');
+        for (const acc of gwAccounts) {
+          const sub = el('div', 'ub-account');
+          const subName = `${acc.name || acc.id} (u/${Number(acc.authIndex || 0)})`;
+          const subSrc = acc.source === 'userscript' ? '脚本' : '本地';
+          const subVal = Number(acc.tokens || 0);
+          sub.append(el('span', 'ub-account-name', subName), el('span', '', subSrc), el('span', 'ub-account-value', subVal > 0 ? fmtTokens(subVal) : '0'));
+          metaEl.append(sub);
+        }
+      }
+    }
+    breakdown.append(item);
   }
 
   card.append(breakdown);
@@ -1138,6 +1614,7 @@ function renderUsage(data) {
   usageCardsEl.append(card);
   renderRecentUsage();
   if (restoreTrendFocus) card.querySelector('.recent-trend')?.focus({ preventScroll: true });
+  if (restoreByomFocus) card.querySelector('#byom-breakdown > summary')?.focus({ preventScroll: true });
   usageUpdatedEl.textContent = state.usageFailed ? '累计更新失败，沿用上次数据' : `统计于 ${new Date(data.generatedAt).toLocaleTimeString('zh-CN', { hour12: false })}`;
 }
 async function loadUsage(force = false) {
@@ -1159,7 +1636,7 @@ async function loadUsage(force = false) {
       if (state.usage) renderUsage(state.usage);
       else showEmptyShare('累计用量读取失败');
     }
-    if (cardsEl.querySelector('.go-deck')) render();
+    if (cardsEl.querySelector('.go-deck, .google-quota')) render();
   } finally {
     // 累计与按日归档可以按任意先后顺序返回。
     renderArchiveDifference();
@@ -1402,9 +1879,10 @@ function echartsTheme() {
 }
 
 function providerLabel(provider) {
+  if (provider === 'antigravity-byom') return '反重力 BYOM';
   const subs = (state.config && state.config.providers && state.config.providers.opencodeGo && state.config.providers.opencodeGo.subscriptions) || [];
-  const hit = subs.find((sub) => sub.provider === provider);
-  return hit ? hit.name : provider;
+  const hits = subs.filter(sub => sub.provider === provider);
+  return hits.length > 1 ? '归属不明' : hits[0]?.name || provider;
 }
 
 function accountLabel(accountId) {
@@ -1653,7 +2131,9 @@ function dailyDetailLines(entry, metric) {
       ['Codex', entry.codexTokens],
       ['DeepSeek', entry.deepseekTokens],
       ['OpenCode Go', entry.opencodeTokens],
-      ['其它路由', entry.opencodeOtherTokens]
+      ['其它路由', entry.opencodeOtherTokens],
+      ['Antigravity（客户端）', entry.antigravityTokens],
+      ['Gemini 网页端', entry.geminiWebTokens]
     ];
     for (const [name, tokens] of parts) {
       if (Number(tokens) > 0) lines.push(`${name}：${fmtTokens(tokens)}`);
@@ -1676,9 +2156,37 @@ function dailyDetailLines(entry, metric) {
     }
     if (items.length >= 2) lines.push('合计：' + fmtTokens(total));
   }
+  if (metric.key === 'codexTokens' && entry.codexByomTokens) {
+    const who = entry.codexByomAccountId ? accountLabel(entry.codexByomAccountId) : '';
+    const basis = entry.codexByomLocal
+      ? (who ? `已登记至 ${who} · 本机估算` : '本机估算')
+      : (who ? `已登记至 ${who}` : '只列来源');
+    lines.push(`反重力 BYOM · ${fmtTokens(entry.codexByomTokens)}（${basis}）`);
+  }
   if (metric.key === 'opencodeTokens' && entry.opencodeByProvider) {
     for (const [provider, tokens] of Object.entries(entry.opencodeByProvider)) {
-      if (Number(tokens) > 0) lines.push(`${providerLabel(provider)}：${fmtTokens(tokens)}`);
+      const claw = entry.clawByProvider?.[provider];
+      const byom = entry.byomByProvider?.[provider];
+      if (Number(tokens) > 0) lines.push(`${providerLabel(provider)}：${fmtTokens(tokens)}` +
+        (claw || byom
+          ? `（${[
+              claw ? `含 Claw ${fmtTokens(claw)}` : '',
+              byom ? `含 BYOM ${fmtTokens(byom)}` : ''
+            ].filter(Boolean).join('、')}）`
+          : ''));
+    }
+  }
+  if (metric.key.startsWith('sub:')) {
+    const provider = metric.key.slice(4);
+    const claw = entry.clawByProvider?.[provider];
+    const byom = entry.byomByProvider?.[provider];
+    if (claw) lines.push(`其中 Claw：${fmtTokens(claw)}`);
+    if (byom) lines.push(`其中反重力 BYOM：${fmtTokens(byom)}`);
+  }
+  if (metric.key.startsWith('acc:')) {
+    const id = metric.key.slice(4);
+    if (entry.codexByomTokens && entry.codexByomAccountId === id) {
+      lines.push(`其中反重力 BYOM：${fmtTokens(entry.codexByomTokens)}（${entry.codexByomLocal ? '本机估算' : '已计入官方按天'}）`);
     }
   }
   return lines;
@@ -1773,6 +2281,10 @@ function renderDailyRow(metric, series, scrollOffset) {
   right.append(document.createTextNode(`${fmtTokens(total)} tokens`));
   if (cost !== null) right.append(el('span', 'daily-cost', ` · ≈ ¥${cost.toFixed(2)}`));
   const left = el('span', 'daily-name', metric.name);
+  if (metric.key.endsWith('Tokens')) {
+    const mark = providerMark(metric.key.slice(0, -6));
+    if (mark) left.prepend(mark);
+  }
   left.append(el('span', 'hm-meta', `活跃 ${activeDays} 天 · 峰值 ${fmtTokens(peak)}`));
   head.append(left, right);
 
@@ -1821,6 +2333,21 @@ function renderDailyRow(metric, series, scrollOffset) {
   return row;
 }
 
+// 只拆分已经包含在渠道中的用量。官方日数据到达时，Codex 路由仅保留在来源提示里。
+function byomDailySources(series) {
+  const cx = day => day.codexByomLocal ? Number(day.codexByomTokens || 0) : 0;
+  const go = day => Number(day.opencodeByProvider?.['antigravity-byom'] || 0);
+  const hasLocalCodex = series.some(cx);
+  const rows = [];
+  if (series.some(go)) rows.push({
+    key: 'route:go', name: '反重力 BYOM → Go（未绑定）', color: '#568572', getValue: go
+  });
+  if (hasLocalCodex) rows.push({
+    key: 'route:codex', name: '反重力 BYOM → Codex（本机估算）', color: '#c15f3c', getValue: cx
+  });
+  return { codexLabel: hasLocalCodex ? 'Codex（含本机估算）' : 'Codex（官方按天）', rows };
+}
+
 function renderDaily(data) {
   if (dailyRowsEl.closest('#usage').hidden) return;
   const offsets = new Map();
@@ -1850,8 +2377,9 @@ function renderDaily(data) {
   // ② 分渠道（可整体折叠）
   const detail = el('div', 'daily-detail');
   detail.id = 'daily-detail';
+  const routes = byomDailySources(series);
   const channelMetrics = [
-    { key: 'codexTokens', name: 'Codex（官方按天）', color: moduleColor('codex', '#c15f3c'), costKey: null },
+    { key: 'codexTokens', name: routes.codexLabel, color: moduleColor('codex', '#c15f3c'), costKey: null },
     {
       key: 'deepseekTokens',
       name: data.deepseekSource === 'official' ? 'DeepSeek（官方按天）' : 'DeepSeek（本机估算）',
@@ -1864,6 +2392,20 @@ function renderDaily(data) {
       name: 'OpenCode 其它路由（本机估算）',
       color: moduleColor('other', '#9c958c'),
       costKey: 'opencodeOtherCostCny',
+      hideIfZero: true,
+    },
+    {
+      key: 'antigravityTokens',
+      name: 'Google Antigravity（客户端本机）',
+      color: moduleColor('antigravity', '#2563eb'),
+      costKey: null,
+      hideIfZero: true,
+    },
+    {
+      key: 'geminiWebTokens',
+      name: 'Gemini 网页端（网页端估算）',
+      color: moduleColor('gemini-web', '#7c3aed'),
+      costKey: null,
       hideIfZero: true,
     },
   ];
@@ -1879,7 +2421,7 @@ function renderDaily(data) {
   const accounts = (state.config && state.config.providers && state.config.providers.codex && state.config.providers.codex.accounts) || [];
   const sourceMetrics = [];
   subs.forEach((sub, index) => {
-    if (!sub || !sub.provider) return;
+    if (!sub?.provider || subs.some(s => s !== sub && s.provider === sub.provider)) return;
     sourceMetrics.push({
       key: `sub:${sub.provider}`,
       name: `订阅 · ${sub.name}`,
@@ -1899,6 +2441,7 @@ function renderDaily(data) {
     });
   });
 
+  sourceMetrics.push(...routes.rows);
   const visibleSources = sourceMetrics.filter((metric) => {
     const sum = series.reduce((acc, entry) => acc + metricValue(entry, metric), 0);
     // 新订阅即使还没用量也显示，提醒它已被纳入统计
@@ -1919,12 +2462,13 @@ function renderDaily(data) {
         const sum = series.reduce((acc, entry) => acc + metricValue(entry, metric), 0);
         return sum > 0 || metric.key.startsWith('sub:');
       })
-      .map((metric) => ({ key: metric.key, name: metric.name, kind: '订阅 / 账号' }))
+      .map((metric) => ({ key: metric.key, name: metric.name, kind: metric.key.startsWith('route:') ? '反重力路由' : '订阅 / 账号' }))
   ];
 
   if (visibleSources.length) {
     const head = el('div', 'daily-group-head');
-    head.append(el('span', 'daily-group-label', `按订阅 / 账号拆分（${visibleSources.length}）`));
+    const group = visibleSources.some(metric => metric.key.startsWith('route:')) ? '按订阅 / 账号 / 路由拆分' : '按订阅 / 账号拆分';
+    head.append(el('span', 'daily-group-label', `${group}（${visibleSources.length}）`));
     const toggle = el('button', 'group-toggle', subGroupVisible ? '收起' : '展开');
     toggle.type = 'button';
     toggle.setAttribute('aria-expanded', subGroupVisible ? 'true' : 'false');
@@ -2073,13 +2617,23 @@ function statusChip(status) {
 function kindBadge(kind) {
   if (kind === 'codex') return el('span', 'badge codex', 'Codex');
   if (kind === 'opencode-go') return el('span', 'badge go', 'OpenCode Go');
+  if (kind === 'antigravity') return el('span', 'badge antigravity', '客户端 · Antigravity');
+  if (kind === 'gemini-web') return el('span', 'badge gemini-web', '网页端 · Gemini');
   return el('span', 'badge relay', '中转站');
 }
 
 function windowMeta(window) {
   const fragment = document.createDocumentFragment();
   const used = clampQuotaPercent(window.usedPercent);
-  if (used !== null) {
+  const hasCounts = Number.isFinite(Number(window.usedCount)) && Number.isFinite(Number(window.limitCount)) && Number(window.limitCount) > 0;
+  if (hasCounts) {
+    const usedCount = Number(window.usedCount);
+    const limitCount = Number(window.limitCount);
+    const remainCount = Math.max(0, limitCount - usedCount);
+    fragment.append(
+      el('span', 'window-usage', `已用 ${usedCount}/${limitCount} 次（${fmtQuotaPercent(used)}）· 剩余 ${remainCount} 次`)
+    );
+  } else if (used !== null) {
     fragment.append(el('span', 'window-usage', `已用 ${fmtQuotaPercent(used)} · 剩余 ${fmtQuotaPercent(100 - used)}`));
   }
   if (window.resetAt) {
@@ -2320,7 +2874,7 @@ function quotaIcon(name) {
 function quotaSection(title, caption, icon) {
   const head = el('div', 'usage-head quota-group-head');
   const heading = el('h2', '', title);
-  heading.prepend(quotaIcon(icon));
+  heading.prepend(typeof icon === 'string' ? quotaIcon(icon) : icon);
   head.append(heading, el('span', 'usage-updated', caption));
   return head;
 }
@@ -2436,6 +2990,82 @@ function renderGoTrends() {
     trend.replaceChildren(caption, el('strong', '', fmtTokens(sum)), svg);
     trend.hidden = false;
   }
+}
+
+function goLocalUsage(provider) {
+  const go = state.usage?.channels?.find(channel => channel.id === 'opencode');
+  const sub = go?.subs?.find(item => item.id === provider.subscription &&
+    (!provider.provider || item.provider === provider.provider));
+  if (!sub) return null;
+  if (sub.status === 'ambiguous' || go.subs.some(other => other !== sub && other.provider === sub.provider)) {
+    return { status: 'ambiguous' };
+  }
+  return sub;
+}
+
+function goTokenEquation(current) {
+  const dsh = Number(current.dshTokens ?? current.tokens?.total ?? 0).toLocaleString('zh-CN');
+  const parts = [`本机会话 ${dsh}`];
+  if (current.claw?.requests) parts.push(`Claw ${Number(current.claw.tokens?.total || 0).toLocaleString('zh-CN')}`);
+  if (current.byom?.requests) parts.push(`反重力 BYOM ${Number(current.byom.tokens?.total || 0).toLocaleString('zh-CN')}`);
+  return `${parts.join(' + ')} = ${Number(current.tokens?.total || 0).toLocaleString('zh-CN')} Token。输入已扣除缓存，官网累计单列。`;
+}
+
+function goClawBreakdown(current, summary) {
+  const block = el('div', 'go-claw');
+  const claw = current.claw;
+  const head = el('div', 'go-claw-head');
+  const label = el('span', 'go-claw-label', '其中 Claw');
+  label.prepend(quotaIcon('Layers'));
+  head.append(label);
+  block.append(head);
+  if (!claw?.requests) {
+    head.append(el('span', 'go-claw-empty', summary.partial ? '未能完整读取' :
+      claw ? '暂无匹配记录' : '未绑定此订阅'));
+    return block;
+  }
+  head.append(el('span', 'go-claw-count', `${claw.requests.toLocaleString('zh-CN')} 次请求`),
+    el('strong', 'go-claw-total', `${claw.tokens.total.toLocaleString('zh-CN')} Token`));
+  const split = el('div', 'go-claw-split');
+  const { input, cached, cacheWrite, output } = claw.tokens;
+  for (const [title, value] of [['输入', input], ['缓存', cached + cacheWrite], ['输出', output]]) {
+    const part = el('span', 'go-claw-part', title);
+    part.append(el('b', '', value.toLocaleString('zh-CN')));
+    split.append(part);
+  }
+  block.append(split);
+  block.title = goTokenEquation(current);
+  return block;
+}
+
+function goByomBreakdown(current) {
+  const block = el('div', 'go-claw go-byom');
+  const byom = current.byom;
+  const head = el('div', 'go-claw-head');
+  const label = el('span', 'go-claw-label', '其中反重力 BYOM');
+  const mark = typeof providerMark === 'function' ? providerMark('antigravity') : null;
+  if (mark) label.prepend(mark);
+  head.append(label,
+    el('span', 'go-claw-count', `${Number(byom?.requests || 0).toLocaleString('zh-CN')} 次请求`),
+    el('strong', 'go-claw-total', `${Number(byom?.tokens?.total || 0).toLocaleString('zh-CN')} Token`));
+  block.append(head);
+  const split = el('div', 'go-claw-split');
+  const tokens = byom?.tokens || {};
+  for (const [title, value] of [
+    ['输入', Number(tokens.input || 0)],
+    ['缓存', Number(tokens.cached || 0) + Number(tokens.cacheWrite || 0)],
+    ['输出', Number(tokens.output || 0)]
+  ]) {
+    const part = el('span', 'go-claw-part', title);
+    part.append(el('b', '', value.toLocaleString('zh-CN')));
+    split.append(part);
+  }
+  block.append(split);
+  block.title = goTokenEquation(current) +
+    ((byom?.models || []).length
+      ? ' 模型：' + byom.models.map(m => `${m.model} ${Number(m.total || 0).toLocaleString('zh-CN')}`).join(' · ') + '。'
+      : '');
+  return block;
 }
 
 function goTokenRow(label, count, info, official = false) {
@@ -2650,9 +3280,21 @@ function createGoModelCard(provider) {
     shares.append(createGoModelRow(name, ratio, '本订阅可读日志 Token', amount));
   }
   card.insertBefore(shares, allowanceNote);
-  const caption = `日志合计 ${fmtTokens(entry.totalTokens)} Token` + (report.partial ? ' · 部分日志未能读取' : '');
+  const included = [
+    entry.clawTokens > 0 ? 'Claw' : '',
+    entry.byomTokens > 0 ? '反重力 BYOM' : ''
+  ].filter(Boolean);
+  const caption = `日志合计 ${fmtTokens(entry.totalTokens)} Token` +
+    (included.length ? `（含 ${included.join('、')}）` : '') +
+    (report.partial ? ' · 部分日志未能读取' : '');
   const source = el('p', 'go-model-hint go-log-note', caption);
-  source.title = `以本订阅可读日志中的全部 ${entry.totalTokens.toLocaleString('zh-CN')} Token 为分母，含未识别模型。日志与本机会话的覆盖范围可能不同。`;
+  const detailParts = [
+    entry.clawTokens > 0 ? `其中 Claw ${Number(entry.clawTokens).toLocaleString('zh-CN')} Token` : '',
+    entry.byomTokens > 0 ? `其中反重力 BYOM ${Number(entry.byomTokens).toLocaleString('zh-CN')} Token` : ''
+  ].filter(Boolean);
+  source.title = `以本订阅可读日志中的全部 ${entry.totalTokens.toLocaleString('zh-CN')} Token 为分母，含未识别模型。` +
+    (detailParts.length ? `${detailParts.join('，')}。` : '') +
+    '日志与本机会话的覆盖范围可能不同。';
   card.insertBefore(source, allowanceNote);
   return card;
 }
@@ -2715,9 +3357,14 @@ function renderGoQuotaEstimate(card, provider, source, estimate, monthlyUsed, au
 
 function createCard(provider) {
   const card = el('article', `card kind-${provider.kind} ${provider.status === 'ok' ? '' : 'muted-card'}`.trim());
+  if (provider.id) card.dataset.providerId = provider.id;
+  card.tabIndex = -1;
   const head = el('div', 'card-head');
   const title = el('div', 'card-title');
   const nameRow = el('div', 'card-name');
+  if (['codex', 'deepseek', 'deepseek-platform'].includes(provider.kind)) {
+    nameRow.append(providerMark(provider.kind));
+  }
   if (provider.kind === 'relay') {
     const relayLabel =
       {
@@ -2820,28 +3467,38 @@ function createCard(provider) {
     const windowsEl = renderCardWindows(provider);
     if (windowsEl) card.append(windowsEl);
   }
-
   if (provider.kind === 'opencode-go' && provider.subscription) {
     card.dataset.providerKind = provider.kind;
     card.dataset.subscription = provider.subscription;
     const channels = state.usage?.channels || [];
     const opencodeChannel = channels.find((channel) => channel.id === 'opencode');
     const otherChannel = channels.find((channel) => channel.id === 'opencode-other');
-    const subs = (opencodeChannel && opencodeChannel.subs) || [];
-    const current = subs.find((item) => item.id === provider.subscription);
+    const current = goLocalUsage(provider);
     const totals = el('div', 'go-token-totals');
     if (current?.tokens?.total != null) {
       const channelTotal = recordedGoTokens(opencodeChannel, otherChannel);
       const share = channelTotal ? (Number(current.tokens.total || 0) / channelTotal) * 100 : 0;
-      const info = `${current.sessions || 0} 个会话 · 占本机 Go ${fmtShare(share)}`;
+      const extras = [current.claw?.requests ? 'Claw' : '', current.byom?.requests ? 'BYOM' : ''].filter(Boolean);
+      const info = `${current.sessions || 0} 个会话${extras.length ? ' + ' + extras.join(' + ') : ''} · 占本机 Go ${fmtShare(share)}`;
       totals.append(goTokenRow('本机累计 Token', current.tokens.total,
         state.usageFailed ? info + ' · 上次数据' : info));
     } else {
-      const hint = state.usageFailed ? '本机用量读取失败' : state.usage ? '暂无本机会话记录' : '正在读取…';
+      const hint = current?.status === 'ambiguous' ? '多个订阅共用来源，无法区分' :
+        state.usageFailed ? '本机用量读取失败' : state.usage ? '暂无本机会话记录' : '正在读取…';
       totals.append(goTokenRow('本机累计 Token', null, hint));
     }
     totals.append(goOfficialTokensNote(provider));
     card.append(totals);
+    if (opencodeChannel?.claw && current?.tokens) {
+      card.append(goClawBreakdown(current, opencodeChannel.claw));
+    }
+    if (current?.byom?.requests && current?.tokens) {
+      card.append(goByomBreakdown(current));
+    }
+    if (current?.tokens && current.legacyTokens) {
+      card.append(el('p', 'go-token-info',
+        `本机累计含 ${current.legacyTokens.toLocaleString('zh-CN')} 个旧会话 Token，仅有汇总，无法逐笔核对。`));
+    }
   }
 
   if (provider.kind !== 'deepseek-platform' && provider.notes && provider.notes.length) {
@@ -2898,8 +3555,12 @@ function shortGoName(name) {
 }
 
 const goSessionKey = 'qb-go-deck';
+const agSessionKey = 'qb-ag-account';
+const gwSessionKey = 'qb-gw-account';
 try {
   state.goSelection = sessionStorage.getItem(goSessionKey);
+  state.agSelection = sessionStorage.getItem(agSessionKey);
+  state.gwSelection = sessionStorage.getItem(gwSessionKey);
 } catch { /* 禁用存储时保留当前页选择 */ }
 
 function goTabHint(provider) {
@@ -2911,7 +3572,7 @@ function goTabHint(provider) {
 }
 
 function syncGoGlance() {
-  for (const row of document.querySelectorAll('.go-glance-row')) {
+  for (const row of document.querySelectorAll('#go-glance .go-glance-row')) {
     if (row.dataset.subscription === state.goSelection) row.setAttribute('aria-current', 'true');
     else row.removeAttribute('aria-current');
   }
@@ -2995,6 +3656,11 @@ function createGoDeck(providers, opened) {
     tab.title = `${provider.name || id} · ${hint}`;
     tab.append(goAccountMark(account.kind), el('span', 'go-tab-name', account.label),
       el('span', 'go-tab-hint', hint));
+    const count = goLocalUsage(provider)?.tokens?.total;
+    if (count != null) {
+      tab.append(el('span', 'go-tab-tokens', fmtTokens(count) + ' Token'));
+      tab.title += ' · 本机累计 ' + count.toLocaleString('zh-CN') + ' Token';
+    }
     tab.addEventListener('click', () => selectGoAccount(deck, id, 'tab'));
     rail.append(tab);
 
@@ -3011,6 +3677,25 @@ function createGoDeck(providers, opened) {
       createGoOfficialModelDetails(provider, opened.has(id)));
     deck.append(pair);
   }
+  const go = state.usage?.channels?.find(channel => channel.id === 'opencode');
+  const summary = go?.claw;
+  for (const pair of deck.querySelectorAll('.go-quota-pair')) {
+    const hasSubByom = Boolean(go?.byom?.subscriptionId === pair.dataset.subscription && go.byom?.requests > 0);
+    if (!summary && !hasSubByom) continue;
+    const notes = [
+      summary && hasSubByom ? '本机累计已含 Claw 与反重力 BYOM，官网累计单列'
+        : hasSubByom ? '本机累计已含反重力 BYOM，官网累计单列'
+          : '本机累计已含 Claw，官网累计单列'
+    ];
+    if (summary) {
+      if (go.attribution !== 'message') notes.push('逐条日志暂不可用，沿用会话汇总');
+      else if (go.partial) notes.push('部分本机日志未能完整读取');
+      if (summary.unconfirmed) notes.push(`Claw 共 ${summary.unconfirmed} 笔待核对，未计入`);
+      if (summary.excluded) notes.push(`${summary.excluded} 笔未能核实，未计入`);
+      if (summary.partial) notes.push('部分来源读取失败');
+    }
+    pair.append(el('p', 'go-claw-note', notes.join(' · ')));
+  }
   rail.addEventListener('keydown', event => {
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     if (event.key === 'ArrowRight') step(1);
@@ -3021,6 +3706,17 @@ function createGoDeck(providers, opened) {
     event.preventDefault();
   });
   return deck;
+}
+
+function glanceMeter(remaining, poolClass = '', usedForTone = null) {
+  const wrap = el('span', 'glance-meter');
+  wrap.setAttribute('aria-hidden', 'true');
+  const rem = clampQuotaPercent(remaining);
+  const used = usedForTone !== null ? clampQuotaPercent(usedForTone) : (rem === null ? null : 100 - rem);
+  const fill = el('i', [poolClass, levelClass(used)].filter(Boolean).join(' '));
+  fill.style.width = `${rem === null ? 0 : rem}%`;
+  wrap.append(fill);
+  return wrap;
 }
 
 function renderGoGlance(providers, failed = false) {
@@ -3044,13 +3740,19 @@ function renderGoGlance(providers, failed = false) {
     if (status === 'ok' && provider.stale) status = 'stale';
     if (failed && status === 'ok') status = 'error';
     if (status === 'ok') {
+      let lowestRem = null;
+      let highestUsed = null;
       for (const [kind, title] of windows) {
         const item = provider.windows?.find((win) => windowKindOf(win) === kind);
         const used = item?.usedPercent === '' ? null : clampQuotaPercent(item?.usedPercent);
-        const remaining = used === null ? '—' : fmtQuotaPercent(100 - used);
+        const rem = used === null ? null : Math.max(0, 100 - used);
+        if (rem !== null && (lowestRem === null || rem < lowestRem)) lowestRem = rem;
+        if (used !== null && (highestUsed === null || used > highestUsed)) highestUsed = used;
+        const remaining = rem === null ? '—' : fmtQuotaPercent(rem);
         row.append(el('span', levelClass(used), remaining));
         label.push(`${title}${used === null ? '暂无数据' : '剩余 ' + remaining}`);
       }
+      row.append(glanceMeter(lowestRem, 'pool-go', highestUsed));
     } else {
       const chip = statusChip(status);
       row.append(chip);
@@ -3068,6 +3770,132 @@ function renderGoGlance(providers, failed = false) {
   }));
   syncGoGlance();
   if (focused) [...rows.children].find((row) => row.dataset.subscription === focused)?.focus({ preventScroll: true });
+}
+
+function focusQuotaCardByProviderId(id) {
+  if (!id) return;
+  const target = [...cardsEl.querySelectorAll('.card[data-provider-id]')]
+    .find((node) => node.dataset.providerId === id);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'center' });
+}
+
+function renderCodexGlance(providers, failed = false) {
+  const section = document.querySelector('#codex-glance');
+  const rows = document.querySelector('#codex-glance-rows');
+  const labels = document.querySelector('#codex-glance-labels');
+  const countBadge = document.querySelector('#codex-glance-count');
+  if (!section || !rows || !labels) return;
+  const list = providers.filter((item) => item.kind === 'codex');
+  section.hidden = !list.length;
+  if (!list.length) return rows.replaceChildren();
+  if (countBadge) {
+    countBadge.hidden = list.length <= 1;
+    countBadge.textContent = `${list.length} 个账号`;
+  }
+  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.providerId : null;
+  const getWin = (p, kind) => p.windows?.find((win) => windowKindOf(win) === kind);
+  const okList = list.filter((p) => !failed && !p.stale && p.status === 'ok');
+  const any5h = okList.some((p) => getWin(p, 'session'));
+  const anyWeekly = okList.some((p) => getWin(p, 'weekly'));
+  const anyMonthly = okList.some((p) => getWin(p, 'monthly'));
+  const monthlyOnly = !any5h && !anyWeekly && anyMonthly;
+  labels.classList.toggle('cols-2', monthlyOnly);
+  labels.replaceChildren(
+    el('span', '', '账号'),
+    ...(monthlyOnly ? [el('span', '', '每月')] : [el('span', '', '5 小时'), el('span', '', '每周')])
+  );
+  rows.replaceChildren(...list.map((provider) => {
+    const row = el('button', `go-glance-grid go-glance-row${monthlyOnly ? ' cols-2' : ''}`);
+    row.type = 'button';
+    row.dataset.providerId = provider.id || '';
+    let status = provider.status;
+    if (status === 'ok' && provider.stale) status = 'stale';
+    if (failed && status === 'ok') status = 'error';
+    const rawName = disambiguateProviderName(provider) || provider.name || 'Codex';
+    const shortName = rawName.replace(/^Codex\s*[·\-]\s*/i, '').trim() || rawName;
+    const caption = el('span', 'go-glance-name');
+    caption.append(el('span', `glance-status-dot ${status}`), el('span', '', shortName));
+    row.append(caption);
+    const info = [rawName];
+    if (status === 'ok') {
+      const targetWindows = monthlyOnly
+        ? [['monthly', '每月']]
+        : [['session', '5 小时'], ['weekly', '每周']];
+      let lowestRem = null;
+      let highestUsed = null;
+      for (const [kind, title] of targetWindows) {
+        const win = getWin(provider, kind);
+        const used = win?.usedPercent === '' ? null : clampQuotaPercent(win?.usedPercent);
+        const rem = used === null ? null : Math.max(0, 100 - used);
+        if (rem !== null && (lowestRem === null || rem < lowestRem)) lowestRem = rem;
+        if (used !== null && (highestUsed === null || used > highestUsed)) highestUsed = used;
+        const text = rem === null ? '—' : fmtQuotaPercent(rem);
+        row.append(el('span', levelClass(used), text));
+        info.push(`${title}${rem === null ? '暂无数据' : '剩余 ' + text}`);
+      }
+      row.append(glanceMeter(lowestRem, 'pool-codex', highestUsed));
+    } else {
+      const chip = statusChip(status);
+      row.append(chip);
+      info.push(chip.textContent);
+    }
+    row.title = info.join(' · ');
+    row.setAttribute('aria-label', `查看 ${row.title}`);
+    row.addEventListener('click', () => {
+      navigateDashboard('quota');
+      focusQuotaCardByProviderId(provider.id);
+    });
+    return row;
+  }));
+  if (focused) [...rows.children].find((row) => row.dataset.providerId === focused)?.focus({ preventScroll: true });
+}
+
+function renderOtherGlance(providers, failed = false) {
+  const section = document.querySelector('#other-glance');
+  const rows = document.querySelector('#other-glance-rows');
+  if (!section || !rows) return;
+  const list = providers.filter((item) => ['deepseek', 'deepseek-platform', 'relay'].includes(item.kind));
+  section.hidden = !list.length;
+  if (!list.length) return rows.replaceChildren();
+  const focused = rows.contains(document.activeElement) ? document.activeElement.dataset.providerId : null;
+  rows.replaceChildren(...list.map((provider) => {
+    const row = el('button', 'go-glance-grid go-glance-row');
+    row.type = 'button';
+    row.dataset.providerId = provider.id || '';
+    let status = provider.status;
+    if (status === 'ok' && provider.stale) status = 'stale';
+    if (failed && status === 'ok') status = 'error';
+    const caption = el('span', 'go-glance-name');
+    const shortName = provider.kind === 'deepseek-platform' ? 'DeepSeek 平台'
+      : provider.kind === 'deepseek' ? 'DeepSeek API'
+        : (provider.name || '中转站');
+    caption.append(el('span', `glance-status-dot ${status}`), el('span', '', shortName));
+    row.append(caption);
+    const info = [provider.name || shortName];
+    const win = (provider.windows || [])[0] || null;
+    if (status === 'ok' && win && win.remaining !== null && win.remaining !== undefined) {
+      const money = fmtMoney(win.remaining, win.unit);
+      row.append(el('span', 'glance-balance', money));
+      info.push(`余额 ${money}`);
+    } else if (status === 'ok' && provider.balance !== null && provider.balance !== undefined) {
+      const money = fmtMoney(provider.balance, provider.currency || 'CNY');
+      row.append(el('span', 'glance-balance', money));
+      info.push(`余额 ${money}`);
+    } else {
+      const chip = statusChip(status === 'ok' ? 'stale' : status);
+      row.append(chip);
+      info.push(chip.textContent);
+    }
+    row.title = info.join(' · ');
+    row.setAttribute('aria-label', `查看 ${row.title}`);
+    row.addEventListener('click', () => {
+      navigateDashboard('quota');
+      focusQuotaCardByProviderId(provider.id);
+    });
+    return row;
+  }));
+  if (focused) [...rows.children].find((row) => row.dataset.providerId === focused)?.focus({ preventScroll: true });
 }
 
 // 模型明细异步到达或订阅重新排序时，保持视口上沿的卡片（或明细表）原位。
@@ -3110,14 +3938,31 @@ function render() {
   }
   const paired = provider => provider.kind === 'opencode-go' && provider.subscription;
   const subscriptions = list.filter(paired);
-  const others = list.filter(p => !paired(p));
+  const google = list.filter(p => p.kind === 'antigravity' || p.kind === 'gemini-web');
+  const others = list.filter(p => !paired(p) && !google.includes(p));
   const deck = subscriptions.length ? createGoDeck(subscriptions, openGoDetails) : null;
   if (deck) {
     nextCards.append(deck);
     if (others.length) nextCards.append(quotaSection('其他账户', `${others.length} 个账户`, 'WalletCards'));
   }
   for (const provider of others) nextCards.append(createCard(provider));
+  // 刷新累计或模型用量时，保留展开的算力池、套餐提示及当前键盘焦点。
+  let googleFocus;
+  if (google.length) {
+    const group = googleQuotaGroup(google);
+    const previous = new Map([...cardsEl.querySelectorAll('.google-quota [data-google-key]')]
+      .map(control => [control.dataset.googleKey, control]));
+    for (const control of group.querySelectorAll('[data-google-key]')) {
+      const before = previous.get(control.dataset.googleKey);
+      if (before?.open) control.open = true;
+      if (before === active || (before?.matches('details') && before.contains(active))) {
+        googleFocus = control.matches('details') ? control.querySelector('summary') : control;
+      }
+    }
+    nextCards.append(group);
+  }
   cardsEl.replaceChildren(nextCards);
+  googleFocus?.focus({ preventScroll: true });
   if (deck) {
     const selected = subscriptions.find(p => p.subscription === state.goSelection)
       || subscriptions.find(p => p.status === 'ok' && !p.stale) || subscriptions[0];
@@ -3213,6 +4058,1084 @@ function renderGoWindow(group) {
   }
   return row;
 }
+
+const AG_FALLBACK_POOL_META = {
+  gemini: {
+    label: 'Gemini 共享池',
+    models: ['Gemini Neon', 'Gemini Carbon', 'Gemini Helium', 'Gemini Hydrogen', 'Orchestrator']
+  },
+  'claude / gpt': {
+    label: 'Claude / 第三方池',
+    models: ['Claude Opus 5.5', 'Claude Sonnet 5.5']
+  }
+};
+
+function deriveAntigravityPools(provider) {
+  if (!provider || provider.status === 'unsubscribed') return [];
+  if (Array.isArray(provider.pools) && provider.pools.length) {
+    return provider.pools.filter((pool) => pool && typeof pool === 'object');
+  }
+  const windows = Array.isArray(provider.windows) ? provider.windows.filter(Boolean) : [];
+  if (!windows.length) return [];
+
+  const byPool = new Map();
+  for (let i = 0; i < windows.length; i += 1) {
+    const win = windows[i];
+    const { used, remaining } = agPercentages(win);
+    if (used === null) continue;
+    const rawLabel = String(win.label || win.key || `模型池 ${i + 1}`).trim();
+    const parts = rawLabel.split(/\s*·\s*/);
+    const groupRaw = parts[0].trim() || `模型池 ${i + 1}`;
+    const periodRaw = parts.slice(1).join(' · ').trim();
+    const groupKey = groupRaw.toLowerCase();
+    const fallbackMeta = AG_FALLBACK_POOL_META[groupKey] || null;
+    const poolId = groupKey.replace(/[\s/_]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || `pool-${i}`;
+
+    let entry = byPool.get(poolId);
+    if (!entry) {
+      entry = {
+        id: poolId,
+        label: fallbackMeta ? fallbackMeta.label : groupRaw,
+        models: fallbackMeta ? [...fallbackMeta.models] : [],
+        modelsInferred: Boolean(fallbackMeta),
+        fiveHour: null,
+        weekly: null,
+        extraWindows: [],
+        lowestRemainingPercent: null,
+        updatedAt: provider.fetchedAt || null
+      };
+      byPool.set(poolId, entry);
+    }
+
+    const bucket = {
+      key: win.key || `${poolId}-${i}`,
+      label: periodRaw || rawLabel,
+      usedPercent: used,
+      remainingPercent: remaining,
+      resetAt: win.resetAt || null,
+      windowSeconds: Number.isFinite(Number(win.windowSeconds)) ? Number(win.windowSeconds) : null
+    };
+    const isFiveHour = bucket.windowSeconds === 18000 || /5\s*小时|5h|session/i.test(periodRaw || String(win.key || ''));
+    const isWeekly = bucket.windowSeconds === 604800 || /7\s*天|7d|week/i.test(periodRaw || String(win.key || ''));
+    if (isFiveHour && !entry.fiveHour) entry.fiveHour = bucket;
+    else if (isWeekly && !entry.weekly) entry.weekly = bucket;
+    else entry.extraWindows.push(bucket);
+
+    if (entry.lowestRemainingPercent === null || remaining < entry.lowestRemainingPercent) {
+      entry.lowestRemainingPercent = remaining;
+    }
+  }
+  return [...byPool.values()];
+}
+
+function agPoolHealth(lowestRemaining) {
+  if (lowestRemaining === null || lowestRemaining === undefined) return { text: '未知', cls: '' };
+  if (lowestRemaining <= 0) return { text: '已耗尽', cls: 'empty' };
+  if (lowestRemaining < 20) return { text: '告急', cls: 'danger' };
+  if (lowestRemaining < 50) return { text: '偏紧', cls: 'warn' };
+  return { text: '充足', cls: 'ok' };
+}
+
+function agAccountList(provider) {
+  if (!provider) return [];
+  const raw = Array.isArray(provider.accounts) && provider.accounts.length ? provider.accounts : null;
+  if (!raw) return [provider];
+  return raw.map((acc, i) => ({
+    ...provider,
+    ...acc,
+    id: acc.id || acc.email || `ag-${i}`,
+    name: acc.name || (acc.email ? acc.email.split('@')[0] : `账号 ${i + 1}`),
+    email: acc.email || provider.account || '',
+    planName: agCanonicalPlan(acc, provider),
+    pools: Array.isArray(acc.pools) && acc.pools.length ? acc.pools : (i === 0 || acc.active ? provider.pools : []),
+    windows: Array.isArray(acc.windows) && acc.windows.length ? acc.windows : (i === 0 || acc.active ? provider.windows : []),
+    status: acc.status || provider.status,
+    source: acc.source || provider.source,
+    fetchedAt: acc.fetchedAt || acc.updatedAt || provider.fetchedAt
+  }));
+}
+
+function agCanonicalPlan(acc, provider) {
+  const candidates = [acc?.planName, provider?.planName, acc?.plan, provider?.plan];
+  for (const val of candidates) {
+    const s = String(val || '').trim();
+    if (!s || s === 'Antigravity' || s.includes('@')) continue;
+    return s;
+  }
+  return 'Google AI Pro';
+}
+
+function selectedAgAccount(provider) {
+  const list = agAccountList(provider);
+  if (!list.length) return provider;
+  return list.find((a) => a.id === state.agSelection || (a.email && a.email === state.agSelection))
+    || list.find((a) => a.active)
+    || list[0];
+}
+
+function selectAgAccount(id) {
+  if (!id || state.agSelection === id) return;
+  state.agSelection = id;
+  try { sessionStorage.setItem(agSessionKey, id); } catch { /* 页内仍可切换 */ }
+  renderAntigravityGlance(state.data?.providers || [], geminiLoadFailed);
+  render();
+}
+
+function gwAccountList(provider) {
+  if (!provider) return [];
+  const raw = Array.isArray(provider.accounts) && provider.accounts.length ? provider.accounts : null;
+  if (!raw) {
+    return [{
+      id: 'default',
+      name: '主账号',
+      authIndex: 0,
+      isDefault: true,
+      plan: provider.plan || 'pro',
+      planMeta: provider.planMeta || null,
+      official: provider.official ?? null,
+      today: provider.today || null,
+      limits: provider.limits || null,
+      windows: provider.windows || [],
+      source: provider.source || 'local',
+      fetchedAt: provider.fetchedAt || null,
+      status: provider.status,
+      stale: provider.stale
+    }];
+  }
+  return raw.map((acc, i) => ({
+    ...provider,
+    ...acc,
+    id: acc.id || (i === 0 ? 'default' : `gw-${i}`),
+    name: acc.name || (acc.isDefault || i === 0 ? '主账号' : `账号 ${i + 1}`),
+    authIndex: Number.isFinite(Number(acc.authIndex)) ? Number(acc.authIndex) : i,
+    official: Object.hasOwn(acc, 'official') ? acc.official : (i === 0 ? provider.official : null),
+    windows: Array.isArray(acc.windows) ? acc.windows : (i === 0 ? provider.windows : []),
+    today: acc.today || (i === 0 ? provider.today : null),
+    status: acc.status || provider.status,
+    stale: Boolean(acc.stale ?? provider.stale)
+  }));
+}
+
+function selectedGwAccount(provider) {
+  const list = gwAccountList(provider);
+  if (!list.length) return provider;
+  return list.find((a) => a.id === state.gwSelection)
+    || list.find((a) => a.isDefault)
+    || list[0];
+}
+
+function selectGwAccount(id) {
+  if (!id) return;
+  const changed = state.gwSelection !== id;
+  state.gwSelection = id;
+  if (changed) {
+    try { sessionStorage.setItem(gwSessionKey, id); } catch { /* 页内仍可切换 */ }
+  }
+  geminiViewKey = '';
+  render();
+  updateGeminiOfficial();
+}
+
+function gwUsageUrl(authIndex) {
+  const idx = Number(authIndex);
+  return `https://gemini.google.com${Number.isFinite(idx) && idx > 0 ? '/u/' + idx : ''}/usage#quotamind`;
+}
+
+function renderAntigravityGlance(providers, failed = false) {
+  const section = document.querySelector('#ag-glance');
+  if (!section) return;
+  const rows = section.querySelector('#ag-glance-rows');
+  const countBadge = section.querySelector('#ag-glance-count');
+  const provider = providers.find(p => p.kind === 'antigravity');
+  section.hidden = !provider;
+  if (!provider) return rows.replaceChildren();
+  const accounts = agAccountList(provider);
+  if (countBadge) {
+    countBadge.hidden = accounts.length <= 1;
+    countBadge.textContent = `${accounts.length} 个账号`;
+  }
+  const activeAcc = selectedAgAccount(provider);
+  const focused = rows.contains(document.activeElement) && document.activeElement.dataset.pool;
+  const pools = deriveAntigravityPools(activeAcc);
+  const status = failed ? 'error' : activeAcc.stale ? 'stale' : activeAcc.status;
+  const ready = status === 'ok' && pools.length > 0;
+  section.querySelector('.go-glance-labels').hidden = !ready;
+  rows.replaceChildren(...(ready ? pools : [null]).map(pool => {
+    const row = el('button', 'go-glance-grid go-glance-row');
+    row.type = 'button';
+    row.dataset.pool = pool?.id || pool?.label || '';
+    const full = pool?.label || pool?.id || '客户端';
+    const caption = el('span', 'go-glance-name');
+    const short = /^Claude and GPT models$/i.test(full) ? 'Claude / GPT' :
+      full === 'Claude / 第三方池' ? 'Claude / 第三方' : full;
+    caption.append(el('span', '', short));
+    row.append(caption);
+    const info = ['Antigravity', activeAcc.name || '', full].filter(Boolean);
+    if (pool) {
+      let lowestRem = clampQuotaPercent(pool.lowestRemainingPercent);
+      let highestUsed = null;
+      for (const [bucket, label] of [[pool.fiveHour, '5 小时'], [pool.weekly, '7 天']]) {
+        const { used, remaining } = agPercentages(bucket);
+        if (remaining !== null && (lowestRem === null || remaining < lowestRem)) lowestRem = remaining;
+        if (used !== null && (highestUsed === null || used > highestUsed)) highestUsed = used;
+        const value = googlePercent(remaining);
+        row.append(el('span', levelClass(used), value));
+        info.push(`${label}剩余 ${value}`);
+      }
+      row.append(glanceMeter(lowestRem, 'pool-ag', highestUsed));
+    } else {
+      const chip = status === 'ok' ? el('span', 'status', '暂无窗口') : statusChip(status);
+      row.append(chip);
+      info.push(chip.textContent);
+    }
+    row.title = info.join(' · ');
+    row.setAttribute('aria-label', `查看 ${row.title}`);
+    row.addEventListener('click', () => {
+      navigateDashboard('quota');
+      if (activeAcc?.id) selectAgAccount(activeAcc.id);
+      const target = [...cardsEl.querySelectorAll('.ag-pool-card')].find(node => node.dataset.pool === row.dataset.pool)
+        || cardsEl.querySelector('.google-card.kind-antigravity');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'center' });
+    });
+    return row;
+  }));
+  if (focused !== false) [...rows.children].find(row => row.dataset.pool === focused)?.focus({ preventScroll: true });
+}
+
+function agPercentages(bucket) {
+  const parse = value => value === '' ? null : clampQuotaPercent(value);
+  const used = parse(bucket?.usedPercent);
+  const remaining = parse(bucket?.remainingPercent) ?? (used === null ? null : 100 - used);
+  return { used: used ?? (remaining === null ? null : 100 - remaining), remaining };
+}
+
+// Token 取总览中的渠道累计值。归档是同一份用量的兜底，窗口百分比和请求数不参与求和。
+function googleUsage(channel, web) {
+  const total = recordedTokens(channel);
+  const archived = channel?.source === 'archive';
+  const archive = channel?.archive;
+  const period = archive?.firstDate && archive.lastDate && archive.tokens === total && total > 0
+    ? (archive.firstDate === archive.lastDate ? archive.firstDate : `${archive.firstDate} 至 ${archive.lastDate}`) : '';
+  const tokens = channel?.tokens;
+  const number = n => Number.isFinite(n) && n >= 0 ? n : null;
+  const cache = number(tokens?.cached);
+  const write = number(tokens?.cacheWrite ?? 0);
+  const stats = web ? [
+    ['累计对话', number(channel?.prompts)], ['累计研报', number(channel?.deepResearch)], ['累计图像', number(channel?.images)]
+  ] : [
+    ['输入', number(tokens?.input)], ['缓存', cache === null || write === null ? null : cache + write], ['输出', number(tokens?.output)]
+  ];
+  if (!web && (!total || archived || stats.some(([, n]) => n === null) ||
+      stats.reduce((sum, [, n]) => sum + n, 0) !== total)) {
+    for (const stat of stats) stat[1] = null;
+  }
+  const meta = [];
+  if (archived) meta.push(web ? '本地归档估算' : '本机归档累计');
+  else if (web) meta.push(total ? '本地累计估算' : '暂无 Token 记录');
+  else meta.push(channel?.source === 'local-cache' ? '本机缓存累计' : '本机累计');
+  if (channel?.sessions > 0 && !archived) meta.push(web ? `${channel.sessions} 天有记录` : `${channel.sessions} 个会话`);
+  if (channel?.requests > 0 && !archived) meta.push(`${channel.requests.toLocaleString('en-US')} 次${web ? '记账' : '请求'}`);
+  if (period && archived) meta.push(period);
+  return { total, stats, period, meta: meta.join(' · ') };
+}
+
+function googleAccountTabs(provider, accounts, activeAcc, onSelect, panelId) {
+  const web = provider.kind === 'gemini-web';
+  const strip = el('div', 'google-account-tabs');
+  const rail = el('div', 'google-account-tabs-rail');
+  rail.setAttribute('role', 'tablist');
+  rail.setAttribute('aria-label', web ? '切换 Gemini 网页端账号' : '切换 Antigravity 账号');
+
+  const activeIdx = Math.max(0, accounts.findIndex((a) => a.id === activeAcc.id));
+  accounts.forEach((acc, i) => {
+    const tab = el('button', 'google-account-tab');
+    tab.type = 'button';
+    tab.setAttribute('role', 'tab');
+    const selected = acc.id === activeAcc.id;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    const dotCls = acc.stale ? 'stale' : (acc.status || 'ok');
+    tab.append(el('span', `ga-dot ${dotCls}`));
+    if (web) {
+      tab.append(el('span', 'ga-idx', `u/${Number(acc.authIndex || 0)}`));
+    }
+    tab.append(el('span', 'ga-name', acc.name || acc.id));
+    let hintText = '';
+    if (web) {
+      const view = geminiQuotaView(acc, geminiLoadFailed, Date.now());
+      const vals = view.windows.map((w) => (w ? agPercentages(w).remaining : null)).filter((v) => v !== null);
+      if (vals.length) hintText = `剩 ${googlePercent(Math.min(...vals))}`;
+      else if (acc.planMeta?.name) hintText = acc.planMeta.name.replace(/^Google AI\s*/i, '');
+    } else {
+      const pools = deriveAntigravityPools(acc);
+      const mins = pools.map((p) => clampQuotaPercent(p.lowestRemainingPercent)).filter((v) => v !== null);
+      if (mins.length) hintText = `剩 ${googlePercent(Math.min(...mins))}`;
+    }
+    if (hintText) tab.append(el('span', 'ga-hint', hintText));
+    if (acc.email) tab.title = acc.email;
+    tab.addEventListener('click', () => onSelect(acc.id));
+    rail.append(tab);
+  });
+
+  strip.append(rail);
+  const pager = el('div', 'google-account-pager');
+  pager.hidden = accounts.length < 2;
+  const prev = el('button', 'google-account-arrow');
+  prev.type = 'button';
+  prev.setAttribute('aria-label', '上一个账号');
+  prev.append(quotaIcon('ChevronLeft'));
+  prev.addEventListener('click', () => onSelect(accounts[(activeIdx - 1 + accounts.length) % accounts.length].id));
+  const pos = el('span', 'google-account-pos', `${String(activeIdx + 1).padStart(2, '0')} / ${String(accounts.length).padStart(2, '0')}`);
+  const next = el('button', 'google-account-arrow');
+  next.type = 'button';
+  next.setAttribute('aria-label', '下一个账号');
+  next.append(quotaIcon('ChevronRight'));
+  next.addEventListener('click', () => onSelect(accounts[(activeIdx + 1) % accounts.length].id));
+  pager.append(prev, pos, next);
+  strip.append(pager);
+
+  const manage = el('button', 'google-account-manage', '管理');
+  manage.type = 'button';
+  manage.setAttribute('aria-label', web ? '管理 Gemini 网页端账号' : '管理 Antigravity 账号');
+  manage.addEventListener('click', () => navigateDashboard(panelId));
+  strip.append(manage);
+  return strip;
+}
+
+function googleHero(provider, usage, channel, activeAcc = null) {
+  const web = provider.kind === 'gemini-web';
+  const cur = activeAcc || provider;
+  const hero = el('header', 'google-hero');
+  const art = el('div', 'google-art');
+  art.setAttribute('aria-hidden', 'true');
+  art.append(el('i', 'google-emblem'));
+  const title = el('div', 'google-product');
+  title.append(el('h3', '', web ? 'Gemini' : 'Antigravity'), el('span', '', web ? '网页端' : '客户端'));
+  const plan = web ? planBadge(cur) : null;
+  if (plan) {
+    plan.dataset.googleKey = 'plan';
+    const list = plan.querySelector('.plan-badge-windows');
+    if (list && cur.windows?.length) {
+      list.replaceChildren(...cur.windows.filter(Boolean).map(win =>
+        el('li', '', `${win.label} · ${win.limitCount ?? '—'} 次`)));
+    }
+    title.append(plan);
+  } else {
+    const planLabel = agCanonicalPlan(cur, provider);
+    if (planLabel) title.append(el('span', 'google-tier', planLabel));
+  }
+  const { total, meta, period } = usage;
+  const metric = el('div', 'google-value');
+  let hint = meta;
+  if (total) {
+    const exact = total.toLocaleString('en-US');
+    metric.append(el('strong', '', exact), el('span', '', 'Token'));
+    if (exact.length > 12) metric.classList.add('long');
+    if (period) metric.title = `Token 记录日期（UTC+8） ${period}`;
+  } else {
+    const loading = !state.usage && !state.usageFailed;
+    const missing = !channel;
+    const hasCounts = web && usage.stats.some(([, n]) => n > 0);
+    metric.classList.add('empty');
+    metric.textContent = loading ? '读取中…' : missing ? '累计暂不可用' : hasCounts ? '未记录 Token' : '暂无记录';
+    if (!hasCounts) hint = missing ? '累计 Token' : web ? '可手动记账或使用脚本同步' : '暂无本机会话 Token';
+  }
+  if (!web && cur.email) hint = [cur.email, hint].filter(Boolean).join(' · ');
+  if (web && Number(cur.authIndex || 0) > 0) hint = [`u/${cur.authIndex}`, hint].filter(Boolean).join(' · ');
+  if (state.usageFailed) hint = state.usage ? '累计更新失败 · 上次数据' : '请稍后刷新';
+  hero.append(art, title, metric, el('div', 'google-caption', hint));
+  return hero;
+}
+
+function googleStats(usage, web) {
+  const list = el('dl', 'google-stats');
+  for (const [label, value] of usage.stats) {
+    const cell = el('div');
+    const exact = value === null ? '—' : value.toLocaleString('en-US');
+    const dd = el('dd', '', exact);
+    if (!web && value >= 10000) {
+      dd.replaceChildren(el('span', 'google-exact', exact), el('span', 'google-compact', fmtTokens(value)));
+      dd.setAttribute('aria-label', exact);
+      if (exact.length > 11) cell.className = 'large';
+    }
+    cell.append(el('dt', '', label), dd);
+    if (!web && value !== null) {
+      cell.title = `${label === '缓存' ? '缓存读写' : label} ${value.toLocaleString('en-US')} Token · ${fmtShare(value / usage.total * 100)}`;
+    }
+    list.append(cell);
+  }
+  return list;
+}
+
+function scopedChannelForAccount(channel, web, activeAcc) {
+  if (!channel || !activeAcc) return channel;
+  if (web && Array.isArray(channel.accounts) && channel.accounts.length) {
+    const match = channel.accounts.find((a) => a.id === activeAcc.id);
+    if (match) {
+      return {
+        ...channel,
+        source: match.source || channel.source,
+        sessions: match.activeDays ?? channel.sessions,
+        requests: match.requests ?? 0,
+        prompts: match.prompts ?? 0,
+        deepResearch: match.deepResearch ?? 0,
+        images: match.images ?? 0,
+        tokens: { ...(channel.tokens || {}), total: Number(match.tokens || 0) }
+      };
+    }
+  }
+  return channel;
+}
+
+function googleQuotaCard(provider, channel) {
+  const web = provider.kind === 'gemini-web';
+  const accounts = web ? gwAccountList(provider) : agAccountList(provider);
+  const activeAcc = web ? selectedGwAccount(provider) : selectedAgAccount(provider);
+  const scopedChannel = scopedChannelForAccount(channel, web, activeAcc);
+  const usage = googleUsage(scopedChannel, web);
+  const card = el('article', `google-card kind-${provider.kind}`);
+  card.tabIndex = -1;
+  card.dataset.providerId = provider.id || provider.kind;
+  card.setAttribute('aria-label', web ? 'Gemini 网页端' : 'Google Antigravity 客户端');
+  card.append(googleHero(provider, usage, scopedChannel, activeAcc));
+  if (accounts.length) {
+    card.append(googleAccountTabs(
+      provider,
+      accounts,
+      activeAcc,
+      (id) => (web ? selectGwAccount(id) : selectAgAccount(id)),
+      web ? 'gemini-web-panel' : 'antigravity-panel'
+    ));
+  }
+  card.append(googleStats(usage, web));
+  const body = el('div', 'google-body');
+  if (activeAcc.error || activeAcc.status === 'unconfigured') {
+    body.append(el('div', activeAcc.stale ? 'note' : 'error-text', activeAcc.error || '未配置'));
+  }
+  const content = web
+    ? renderGeminiWindows(activeAcc)
+    : renderAntigravityPools(activeAcc, channel) || renderCardWindows(activeAcc);
+  if (content) body.append(content);
+  if (!web) {
+    const modelDetails = renderAntigravityModelDetails(channel);
+    if (modelDetails) body.append(modelDetails);
+  }
+  for (const note of activeAcc.notes || provider.notes || []) {
+    if (!/^数据来自(官方 agy usage CLI|本机 Antigravity 额度采样)|^已接入油猴脚本本地估算同步|^网页端无官方额度 API|^本地记账上限仅供参考/.test(note)) {
+      body.append(el('div', 'note', note));
+    }
+  }
+  const foot = el('footer', 'card-foot');
+  const status = activeAcc.stale ? 'stale' : activeAcc.status;
+  foot.append(statusChip(status));
+  const source = web ? (activeAcc.source === 'userscript' ? '脚本估算' : '本地记账')
+    : activeAcc.source === 'agy-cli' ? '官方 CLI' : activeAcc.source === 'local-samples' ? '本机采样' : '';
+  if (source) {
+    const count = !web && content?.querySelectorAll('.ag-pool-card').length;
+    foot.append(el('span', 'google-source', count ? `${source} · ${count} 个池` : source));
+  }
+  if (!web && activeAcc.email) foot.append(el('span', 'google-source muted', activeAcc.email));
+  if (provider.notes?.length) foot.title = provider.notes.join('\n');
+  if (activeAcc.fetchedAt) {
+    const time = el('span', 'muted');
+    time.dataset.ago = activeAcc.fetchedAt;
+    foot.append(time);
+  }
+  const settings = cardAction('设置', () => navigateDashboard(provider.kind + '-panel'), 'google-settings');
+  settings.dataset.googleKey = provider.kind + '-settings';
+  settings.setAttribute('aria-label', (web ? 'Gemini 网页端' : 'Antigravity') + '设置');
+  settings.append(quotaIcon('ChevronRight'));
+  foot.append(settings);
+  card.append(body, foot);
+  return card;
+}
+
+function googleQuotaGroup(providers) {
+  const section = el('section', 'google-quota');
+  section.setAttribute('aria-label', 'Google AI');
+  const channels = providers.map(p => state.usage?.channels?.find(c => c.id === p.kind));
+  const total = [...new Set(channels)].reduce((sum, channel) => sum + recordedTokens(channel), 0);
+  const hasWeb = channels.some(c => c?.id === 'gemini-web' && recordedTokens(c));
+  let caption = total ? `累计 ${total.toLocaleString('en-US')} Token` : '暂无 Token 记录';
+  if (hasWeb) caption += channels.some(c => c?.id === 'antigravity' && recordedTokens(c)) ? ' · 含网页端估算' : ' · 仅网页端估算';
+  else if (total && providers.length > 1) caption += ' · 仅客户端有记录';
+  if (state.usageFailed) caption = state.usage ? caption + ' · 上次数据' : '累计读取失败';
+  else if (!state.usage) caption = '正在读取累计用量…';
+  const head = quotaSection('Google AI', caption, goAccountMark('google'));
+  section.append(head);
+  for (const [index, provider] of providers.entries()) section.append(googleQuotaCard(provider, channels[index]));
+  return section;
+}
+
+function googleReset(iso) {
+  const text = iso && fmtReset(iso);
+  const timer = el('span', 'google-reset', text || '暂无重置时间');
+  if (text) {
+    timer.dataset.reset = iso;
+    timer.title = new Date(iso).toLocaleString('zh-CN', { hour12: false });
+  }
+  return timer;
+}
+
+function googleBar(used) {
+  const bar = el('div', 'bar');
+  const fill = el('div', `fill ${levelClass(used)}`.trim());
+  fill.style.width = `${clampPercent(used)}%`;
+  bar.append(fill);
+  return bar;
+}
+
+function googlePercent(value) {
+  return value === null ? '—' : `${Math.round(value * 10) / 10}%`;
+}
+
+function renderAgPoolMeter(bucket, title) {
+  const { used, remaining } = agPercentages(bucket);
+  const meter = el('div', 'ag-pool-meter');
+  const head = el('div', 'ag-meter-head');
+  head.append(el('span', '', title), el('strong', levelClass(used), `剩余 ${googlePercent(remaining)}`));
+  const foot = el('div', 'ag-meter-foot');
+  foot.append(el('span', '', `已用 ${googlePercent(used)}`), googleReset(bucket.resetAt));
+  meter.append(head, googleBar(used), foot);
+  return meter;
+}
+
+function agModelPoolKey(poolId) {
+  const s = String(poolId || '').toLowerCase();
+  if (s.includes('gemini') || s.includes('orchestrator')) return 'gemini';
+  if (s.includes('claude') || s.includes('gpt') || s.includes('third')) return 'claude-gpt';
+  return s || 'other';
+}
+
+function agModelPoolLabel(poolId) {
+  const key = agModelPoolKey(poolId);
+  if (key === 'gemini') return 'Gemini 池';
+  if (key === 'claude-gpt') return 'Claude / 第三方';
+  return '其他';
+}
+
+function agModelFamilyMark(name) {
+  const s = String(name || '');
+  if (/gemini|orchestrator/i.test(s)) return el('em', 'ag-family-gemini', '✦');
+  if (/claude/i.test(s)) return el('em', 'ag-family-claude', '✳');
+  return null;
+}
+
+function renderAntigravityPools(provider, channel = null) {
+  const pools = deriveAntigravityPools(provider);
+  if (!pools.length) return null;
+  const allModels = Array.isArray(channel?.models) ? channel.models : [];
+  const grid = el('div', 'ag-pools-grid');
+  grid.setAttribute('aria-label', `${pools.length} 个算力池`);
+  for (const pool of pools) {
+    const card = el('section', 'ag-pool-card');
+    const head = el('div', 'ag-pool-head');
+    const label = pool.label || pool.id || '模型池';
+    card.tabIndex = -1;
+    card.dataset.pool = pool.id || label;
+    card.dataset.googleKey = 'target-' + card.dataset.pool;
+    head.append(el('h4', '', label));
+    const models = Array.isArray(pool.models) ? pool.models.filter(Boolean) : [];
+    if (models.length) {
+      const details = el('details', 'ag-models');
+      details.dataset.googleKey = `pool-${pool.id || label}`;
+      const summary = el('summary', '', `${models.length} 个模型`);
+      summary.setAttribute('aria-label', `${label} · ${models.length} 个模型`);
+      summary.append(quotaIcon('ChevronDown'));
+      const tags = el('div', 'ag-pool-models');
+      if (pool.modelsInferred) tags.append(el('span', 'muted', '参考映射'));
+      for (const name of models) {
+        const tag = el('span', 'ag-model-tag');
+        const mark = agModelFamilyMark(name);
+        if (mark) tag.append(mark);
+        tag.append(document.createTextNode(name));
+        tags.append(tag);
+      }
+      details.append(summary, tags);
+      head.append(details);
+    }
+    const health = agPoolHealth(clampQuotaPercent(pool.lowestRemainingPercent));
+    const exhausted = [pool.fiveHour, pool.weekly].map(win => agPercentages(win).remaining === 0);
+    const reason = exhausted[0] && !exhausted[1] ? '5 小时' : exhausted[1] && !exhausted[0] ? '7 天' : '';
+    head.append(el('span', `ag-pool-health ${health.cls}`, health.cls === 'empty' && reason ? reason + '已耗尽' : health.text));
+    const meters = el('div', 'ag-pool-meters');
+    if (pool.fiveHour) meters.append(renderAgPoolMeter(pool.fiveHour, '5 小时'));
+    if (pool.weekly) meters.append(renderAgPoolMeter(pool.weekly, '7 天'));
+    for (const extra of pool.extraWindows || []) {
+      if (extra) meters.append(renderAgPoolMeter(extra, extra.label || '附加窗口'));
+    }
+    card.append(head, meters);
+
+    const poolKey = agModelPoolKey(pool.id || label);
+    const poolModels = allModels.filter((m) => agModelPoolKey(m.pool || m.model) === poolKey);
+    const usageLine = el('div', 'ag-pool-usage');
+    if (poolModels.length) {
+      const sumTokens = poolModels.reduce((sum, m) => sum + Number(m.total || 0), 0);
+      const sumReqs = poolModels.reduce((sum, m) => sum + Number(m.requests || 0), 0);
+      usageLine.append(
+        el('span', '', '本机记录'),
+        el('strong', '', `${fmtTokens(sumTokens)} Token`),
+        el('span', '', `${sumReqs.toLocaleString('en-US')} 次请求`)
+      );
+      const top = el('div', 'ag-pool-usage-models');
+      for (const m of poolModels.slice(0, 4)) {
+        top.append(el('span', '', `${m.model} · ${fmtTokens(m.total || 0)}`));
+      }
+      usageLine.append(top);
+    } else {
+      usageLine.append(el('span', 'muted', '本机暂无该池用量记录'));
+    }
+    card.append(usageLine);
+    grid.append(card);
+  }
+  return grid;
+}
+
+function renderAntigravityModelDetails(channel) {
+  const models = Array.isArray(channel?.models) ? channel.models.filter((m) => Number(m.total || 0) > 0) : [];
+  if (!models.length) return null;
+  const panel = el('details', 'panel go-official-model-details ag-model-details');
+  panel.dataset.googleKey = 'ag-model-details';
+  const summary = el('summary');
+  const heading = el('span', 'go-detail-title', '本机模型 Token 明细');
+  heading.prepend(quotaIcon('TableProperties'));
+  heading.append(el('span', 'go-detail-count', `${models.length} 个模型`));
+  const totals = models.reduce((acc, m) => {
+    const cache = Number(m.cached || 0) + Number(m.cacheWrite || 0);
+    acc.input += Number(m.input || 0);
+    acc.output += Number(m.output || 0);
+    acc.cache += cache;
+    acc.requests += Number(m.requests || 0);
+    acc.total += Number(m.total || 0);
+    return acc;
+  }, { input: 0, output: 0, cache: 0, requests: 0, total: 0 });
+  summary.append(heading, tokenMixSummary(totals));
+  panel.append(summary);
+
+  const scroll = el('div', 'go-official-model-scroll');
+  scroll.tabIndex = 0;
+  scroll.setAttribute('role', 'region');
+  scroll.setAttribute('aria-label', '本机模型 Token 明细');
+  const table = el('table', 'go-official-model-table');
+  const thead = el('thead');
+  const hrow = el('tr');
+  for (const col of ['模型', '算力池', '请求', '输入', '输出', '缓存', '合计']) {
+    const th = el('th', '', col);
+    th.scope = 'col';
+    hrow.append(th);
+  }
+  thead.append(hrow);
+  const tbody = el('tbody');
+  for (const m of models) {
+    const tr = el('tr');
+    const nameCell = el('th');
+    nameCell.scope = 'row';
+    const mark = agModelFamilyMark(m.model);
+    if (mark) nameCell.append(mark);
+    nameCell.append(document.createTextNode(m.model || '—'));
+    const cache = Number(m.cached || 0) + Number(m.cacheWrite || 0);
+    nameCell.append(tokenMixBar({ input: Number(m.input || 0), output: Number(m.output || 0), cache, total: Number(m.total || 0) }));
+    const poolKey = agModelPoolKey(m.pool || m.model);
+    const poolCell = el('td');
+    poolCell.append(el('span', `ag-pool-pill pool-${poolKey}`, agModelPoolLabel(m.pool || m.model)));
+    tr.append(
+      nameCell,
+      poolCell,
+      el('td', '', Number(m.requests || 0).toLocaleString('en-US')),
+      el('td', '', fmtTokens(m.input || 0)),
+      el('td', '', fmtTokens(m.output || 0)),
+      el('td', '', fmtTokens(cache)),
+      el('td', '', fmtTokens(m.total || 0))
+    );
+    tbody.append(tr);
+  }
+  const tfoot = el('tfoot');
+  const frow = el('tr');
+  const fTitle = el('th', '', '合计');
+  fTitle.scope = 'row';
+  frow.append(
+    fTitle,
+    el('td', '', '—'),
+    el('td', '', totals.requests.toLocaleString('en-US')),
+    el('td', '', fmtTokens(totals.input)),
+    el('td', '', fmtTokens(totals.output)),
+    el('td', '', fmtTokens(totals.cache)),
+    el('td', '', fmtTokens(totals.total))
+  );
+  tfoot.append(frow);
+  table.append(thead, tbody, tfoot);
+  scroll.append(table);
+  panel.append(scroll);
+  return panel;
+}
+
+let geminiSaving = false;
+async function syncGeminiQuick(payload) {
+  if (geminiSaving) return;
+  geminiSaving = true;
+  const setBusy = busy => {
+    for (const button of cardsEl.querySelectorAll('.gw-ledger button')) button.disabled = busy;
+  };
+  setBusy(true);
+  try {
+    await api('/api/gemini-web/sync', { method: 'POST', body: payload });
+    await load(true);
+  } catch (err) {
+    showBanner(`记录失败：${err.message}`);
+  } finally {
+    geminiSaving = false;
+    setBusy(false);
+  }
+}
+
+// 弹窗挂在 body 下，后台刷新重建卡片时保留正在输入的数值。
+function openGeminiEntry(reset, accountId = 'default', accountName = '') {
+  const dialog = el('dialog', 'go-estimate-dialog gw-dialog');
+  dialog.setAttribute('aria-labelledby', 'gw-dialog-title');
+  const form = el('form');
+  const scopeLabel = accountName ? `（${accountName}）` : '';
+  const title = el('h3', '', reset ? `重置今日记账${scopeLabel}？` : `记录 Gemini Token${scopeLabel}`);
+  title.id = 'gw-dialog-title';
+  title.prepend(el('i', 'google-emblem gemini-icon'));
+  form.append(title);
+  const cancel = cardAction('取消', () => dialog.close(), 'btn ghost');
+  const save = el('button', 'btn primary', reset ? '确认重置' : '记入今日');
+  save.type = 'submit';
+  if (reset) {
+    form.append(el('p', 'note', `将清空今天在本机记录的该账号 Gemini 网页端次数和 Token。此前归档的累计 Token 仍可能保留。`));
+    cancel.autofocus = true;
+    save.classList.add('gw-reset');
+  } else {
+    const label = el('label', '', '本次估算 Token 数');
+    const input = el('input');
+    input.type = 'number';
+    input.name = 'tokens';
+    input.inputMode = 'numeric';
+    input.min = '1';
+    input.max = '1000000000000';
+    input.placeholder = '例如 5000';
+    input.required = true;
+    input.autofocus = true;
+    label.append(input);
+    form.append(label, el('p', 'note', '仅增加该账号网页端 Token，不增加对话、研报或图像次数。'));
+  }
+  const actions = el('div', 'go-estimate-actions');
+  actions.append(cancel, save);
+  form.append(actions);
+  dialog.append(form);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const payload = reset
+      ? { mode: 'reset', accountId }
+      : { tokens: form.elements.tokens.valueAsNumber, accountId };
+    dialog.close();
+    syncGeminiQuick(payload);
+  });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function openGeminiPasteDialog(account) {
+  const dialog = el('dialog', 'go-estimate-dialog gw-dialog');
+  dialog.setAttribute('aria-labelledby', 'gw-paste-dialog-title');
+  const form = el('form');
+  const title = el('h3', '', `粘贴官网用量快照 · ${account?.name || '主账号'}`);
+  title.id = 'gw-paste-dialog-title';
+  title.prepend(el('i', 'google-emblem gemini-icon'));
+  form.append(title);
+  form.append(el('p', 'note', `目标账号：${account?.name || '主账号'}（u/${Number(account?.authIndex || 0)}）。复制官网用量页的“当前用量”和“每周限额”两行即可解析。`));
+  const area = el('textarea');
+  area.rows = 4;
+  area.placeholder = '当前用量 已使用 25%\n每周限额 已使用 10%';
+  area.spellcheck = false;
+  area.autofocus = true;
+  const status = el('p', 'form-result');
+  status.setAttribute('role', 'status');
+  const cancel = cardAction('取消', () => dialog.close(), 'btn ghost');
+  const save = el('button', 'btn primary', '保存快照');
+  save.type = 'submit';
+  save.disabled = true;
+  let parsed = null;
+  area.addEventListener('input', async () => {
+    save.disabled = true;
+    parsed = null;
+    status.className = 'form-result';
+    status.textContent = '';
+    if (!area.value.trim()) return;
+    try {
+      const { parseGeminiUsage } = await import('./gemini-quota.js');
+      parsed = parseGeminiUsage(area.value);
+      if (!parsed) throw new Error('未识别到用量，请复制窗口标题和对应的百分比');
+      const left = (win) => (win ? googlePercent(100 - win.usedPercent) : '—');
+      status.className = 'form-result ok';
+      status.textContent = `剩余 · 5 小时 ${left(parsed.fiveHour)} · 每周 ${left(parsed.weekly)}`;
+      save.disabled = false;
+    } catch (err) {
+      status.className = 'form-result err';
+      status.textContent = err.message;
+    }
+  });
+  form.append(area, status);
+  const actions = el('div', 'go-estimate-actions');
+  actions.append(cancel, save);
+  form.append(actions);
+  dialog.append(form);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!parsed) return;
+    save.disabled = true;
+    try {
+      const res = await api('/api/gemini-web/sync', {
+        method: 'POST',
+        body: { official: parsed, accountId: account?.id || 'default' }
+      });
+      dialog.close();
+      showBanner(res.updated ? '官网快照已保存，本地记账未变' : '已保留较新的官网数据');
+      geminiViewKey = '';
+      await load(true);
+    } catch (err) {
+      status.className = 'form-result err';
+      status.textContent = err.message;
+      save.disabled = false;
+    }
+  });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// 官网算力与本地次数使用不同的单位、刷新时间和来源。任何情况下都不以次数推算官网值。
+function geminiQuotaView(provider, failed, now) {
+  const data = provider?.official;
+  const error = failed || provider?.stale || provider?.status !== 'ok';
+  const expired = data && !(Date.parse(data.validUntil) > now);
+  const windows = ['fiveHour', 'weekly'].map(key => {
+    const win = data?.[key];
+    if (error || expired || !win || !Number.isFinite(win.usedPercent)) return null;
+    if (win.resetAt && !(Date.parse(win.resetAt) > now)) return null;
+    return win;
+  });
+  const count = windows.filter(Boolean).length;
+  const source = data?.source === 'paste' ? '手动快照' : data?.source === 'cdp' ? '本机自动同步' : '自动同步';
+  const status = error ? '读取失败' : !data ? '待同步' : !count ? '待更新' : count === 1 ? '部分更新' : source;
+  return { windows, status, data, source, count };
+}
+
+function geminiOfficialSection(account) {
+  const section = el('section', 'gw-official');
+  section.tabIndex = -1;
+  section.dataset.googleKey = 'gw-official';
+  section.dataset.accountId = account?.id || 'default';
+  section.setAttribute('aria-label', 'Gemini 官网额度');
+  const heading = el('div', 'gw-heading');
+  const statusEl = el('span', 'gw-official-status');
+  const actions = el('div', 'gw-official-actions');
+  const cdpBtn = el('button', 'gw-cdp-trigger');
+  cdpBtn.type = 'button';
+  cdpBtn.append(quotaIcon('RefreshCw'), document.createTextNode('自动同步'));
+  cdpBtn.addEventListener('click', async () => {
+    if (cdpBtn.disabled) return;
+    cdpBtn.disabled = true;
+    cdpBtn.classList.add('is-syncing');
+    statusEl.textContent = '同步中...';
+    statusEl.title = '正在通过本机 Edge 调试端口读取 Gemini 官网用量页';
+    try {
+      const res = await api('/api/gemini-web/sync-cdp', {
+        method: 'POST',
+        body: { accountId: account?.id || 'default', authIndex: account?.authIndex ?? 0 }
+      });
+      if (res?.ok) {
+        geminiViewKey = '';
+        await load(true);
+      } else {
+        const reasonLabels = {
+          cdp_unavailable: '未检测到 Edge 调试端口',
+          login_required: '请先登录 Google',
+          parse_empty: '未识别到官网额度',
+          timeout: '同步超时',
+          invalid_params: '参数无效'
+        };
+        const fullMsg = res?.error || reasonLabels[res?.reason] || '同步失败';
+        statusEl.textContent = reasonLabels[res?.reason] || fullMsg;
+        statusEl.title = fullMsg;
+      }
+    } catch (err) {
+      const fullMsg = err?.message || '同步失败';
+      statusEl.textContent = '同步失败';
+      statusEl.title = fullMsg;
+    } finally {
+      cdpBtn.classList.remove('is-syncing');
+      cdpBtn.disabled = false;
+    }
+  });
+  const pasteBtn = el('button', 'gw-paste-trigger');
+  pasteBtn.type = 'button';
+  pasteBtn.append(quotaIcon('ClipboardPaste'), document.createTextNode('粘贴快照'));
+  pasteBtn.addEventListener('click', () => openGeminiPasteDialog(account));
+  const open = el('a', 'gw-usage-link', '官网用量 ↗');
+  open.href = gwUsageUrl(account?.authIndex || 0);
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.dataset.googleKey = 'gw-usage';
+  actions.append(cdpBtn, pasteBtn, open);
+  heading.append(el('h4', '', '官网额度'), statusEl, actions);
+  section.append(heading, el('div', 'ag-pool-meters'));
+  return section;
+}
+
+const gwGlance = document.querySelector('#gw-glance');
+const gwRows = document.querySelector('#gw-glance-rows');
+const gwCountBadge = document.querySelector('#gw-glance-count');
+
+let geminiLoadFailed = false;
+let geminiViewKey = '';
+function updateGeminiOfficial() {
+  if (!gwGlance || !gwRows) return;
+  const provider = state.data?.providers?.find(p => p.kind === 'gemini-web');
+  gwGlance.hidden = !provider;
+  const detail = cardsEl.querySelector('.gw-official');
+  const sync = document.querySelector('#gw-sync-state');
+  if (!provider) {
+    geminiViewKey = '';
+    gwRows.replaceChildren();
+    if (sync) sync.textContent = geminiLoadFailed ? '读取失败' : '未启用';
+    return;
+  }
+  const now = Date.now();
+  const accounts = gwAccountList(provider);
+  const activeAcc = selectedGwAccount(provider);
+  if (gwCountBadge) {
+    gwCountBadge.hidden = accounts.length <= 1;
+    gwCountBadge.textContent = `${accounts.length} 个账号`;
+  }
+  const activeView = geminiQuotaView(activeAcc, geminiLoadFailed, now);
+  const labels = ['5 小时', '每周'];
+  const stamp = activeView.data?.observedAt;
+  const ago = stamp ? fmtAgo(stamp) : '';
+  if (sync) sync.textContent = stamp ? `${activeView.status} · ${ago}` : activeView.status;
+  if (detail) {
+    const summary = detail.querySelector('.gw-official-status');
+    summary.textContent = stamp ? `${activeView.status} · ${ago}` : activeView.status;
+    summary.title = stamp ? `${activeView.source} · ${new Date(stamp).toLocaleString('zh-CN')}` : '在设置中安装双重同步脚本后打开官网用量页';
+  }
+  const views = accounts.map((acc) => ({ acc, view: geminiQuotaView(acc, geminiLoadFailed, now) }));
+  const key = JSON.stringify([
+    activeAcc.id,
+    views.map(({ acc, view }) => [acc.id, acc.name, view.status, view.data?.observedAt, view.windows])
+  ]);
+  if (geminiViewKey === key && (!detail || detail.dataset.view === key)) return;
+  geminiViewKey = key;
+
+  const focusedId = gwRows.contains(document.activeElement) ? document.activeElement.dataset.accountId : null;
+  gwRows.replaceChildren(...views.map(({ acc, view }) => {
+    const row = el('button', 'go-glance-grid go-glance-row');
+    row.type = 'button';
+    row.dataset.accountId = acc.id;
+    if (accounts.length >= 2 && acc.id === activeAcc.id) row.setAttribute('aria-current', 'true');
+    const line = el('span', 'go-glance-name');
+    line.append(el('span', '', acc.name || (acc.isDefault ? '主账号' : acc.id)));
+    row.append(line);
+    const title = ['Gemini 官网', acc.name || '主账号', view.status];
+    if (view.data?.observedAt) title.push(new Date(view.data.observedAt).toLocaleString('zh-CN'));
+    let lowestRem = null;
+    let highestUsed = null;
+    let hasSyncedWin = false;
+    view.windows.forEach((win, i) => {
+      const { used, remaining } = agPercentages(win);
+      if (win) hasSyncedWin = true;
+      if (remaining !== null && (lowestRem === null || remaining < lowestRem)) lowestRem = remaining;
+      if (used !== null && (highestUsed === null || used > highestUsed)) highestUsed = used;
+      const value = googlePercent(remaining);
+      row.append(el('span', levelClass(used), value));
+      title.push(`${labels[i]}剩余 ${value}`);
+    });
+    if (hasSyncedWin) row.append(glanceMeter(lowestRem, 'pool-gw', highestUsed));
+    row.title = title.join(' · ');
+    row.setAttribute('aria-label', `查看 ${row.title}`);
+    row.addEventListener('click', () => {
+      navigateDashboard('quota');
+      selectGwAccount(acc.id);
+      const target = cardsEl.querySelector('.gw-official');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'center' });
+    });
+    return row;
+  }));
+  if (focusedId) [...gwRows.children].find((r) => r.dataset.accountId === focusedId)?.focus({ preventScroll: true });
+
+  if (detail) {
+    const meters = activeView.windows.map((win, i) => {
+      const meter = renderAgPoolMeter(win || {}, labels[i]);
+      if (!win) {
+        const hint = activeView.data?.[i ? 'weekly' : 'fiveHour'] ? '等待刷新' : '等待用量页';
+        meter.querySelector('.ag-meter-foot').replaceChildren(el('span', '', hint));
+        meter.classList.add('gw-pending');
+      }
+      return meter;
+    });
+    detail.querySelector('.ag-pool-meters').replaceChildren(...meters);
+    detail.dataset.view = key;
+  }
+}
+
+function renderGeminiWindows(account) {
+  const accountId = account?.id || 'default';
+  const accountName = account?.name || '';
+  const windows = (account?.windows || []).filter(Boolean);
+  const section = geminiOfficialSection(account);
+  if (!windows.length) return section;
+  const writable = account.status === 'ok' && !account.stale;
+  const ledger = el('div', 'gw-ledger');
+  const action = (id, label, onClick) => {
+    const button = cardAction(label, onClick, 'gw-action');
+    button.dataset.googleKey = id;
+    button.disabled = geminiSaving;
+    return button;
+  };
+  const commonDay = windows.every(w => w.windowSeconds === 86400 && w.resetAt === windows[0].resetAt);
+  const head = el('div', 'gw-heading');
+  head.append(el('h4', '', commonDay ? '今日记账 · 本地参考' : '本地记账 · 参考额度'));
+  if (commonDay) head.append(googleReset(windows[0].resetAt));
+  ledger.append(head);
+  const actions = { prompts: '+1 对话', deepResearch: '+1 研报', images: '+1 图像' };
+  for (const win of windows) {
+    const row = el('div', 'gw-window');
+    const info = el('div', 'gw-info');
+    const label = String(win.label || win.bucket || '网页额度');
+    const used = clampQuotaPercent(win.usedPercent);
+    const counts = Number.isFinite(win.usedCount) && Number.isFinite(win.limitCount);
+    const summary = counts ? `${win.usedCount} / ${win.limitCount} 次` : `已用 ${googlePercent(used)}`;
+    const line = el('div', 'gw-line');
+    line.append(el('span', '', commonDay ? label.replace(/\s*·\s*今日$/, '') : label), el('strong', '', summary));
+    if (counts) {
+      if (used !== null) line.append(el('span', 'gw-percent', googlePercent(used)));
+      line.append(el('span', 'gw-remaining', `剩余 ${Math.max(0, win.limitCount - win.usedCount)} 次`));
+    }
+    const bar = googleBar(used);
+    bar.title = `已用 ${googlePercent(used)}`;
+    info.append(line, bar);
+    if (!commonDay) info.append(googleReset(win.resetAt));
+    row.append(info);
+    if (writable && Object.hasOwn(actions, win.bucket)) {
+      row.append(action(win.bucket, actions[win.bucket], () => syncGeminiQuick({ [win.bucket]: 1, accountId })));
+    }
+    ledger.append(row);
+  }
+  if (writable) {
+    const quick = el('div', 'gw-quick-bar');
+    const today = account.today?.tokens;
+    quick.append(el('span', '', today > 0 ? `今日已记 ${fmtTokens(today)} Token` : '今日未记 Token'));
+    quick.append(action('tokens', '记 Token', () => openGeminiEntry(false, accountId, accountName)));
+    quick.append(action('reset', '重置今日', () => openGeminiEntry(true, accountId, accountName)));
+    ledger.append(quick);
+  }
+  const wrap = el('div', 'gw-windows');
+  wrap.append(section, ledger);
+  return wrap;
+}
+
 
 function renderCardWindows(provider) {
   if (provider.status === 'unsubscribed') return null;
@@ -3487,6 +5410,7 @@ function renderAccountsSummary() {
 
 function updateTimers() {
   updateDeviceLoginCountdown();
+  updateGeminiOfficial();
   for (const node of document.querySelectorAll('[data-reset]')) {
     node.textContent = fmtReset(node.dataset.reset);
   }
@@ -3531,20 +5455,36 @@ function renderIcons() {
 }
 
 export async function load(force = false) {
+  const initial = !state.data;
   setLoading(true);
   try {
     const data = await api(`/api/quota${force ? '?refresh=1' : ''}`);
     state.data = data;
+    geminiLoadFailed = false;
     renderGoGlance(data.providers || []);
-    state.nextAt = Date.now() + (data.refreshSeconds || 60) * 1000;
+    renderAntigravityGlance(data.providers || []);
+    renderCodexGlance(data.providers || []);
+    renderOtherGlance(data.providers || []);
+    state.nextAt = Date.now() + refreshDelayMs(data);
     updatedEl.textContent = `更新于 ${fmtClock(data.generatedAt)}`;
     hideBanner();
     render();
-    loadUsage(force);
-    loadDaily(force);
-    loadGoModelUsage(force);
+    updateGeminiOfficial();
+    // 后台标签页不触发 usage / daily / model-usage 重接口；手动刷新与首屏加载保持原行为。
+    if (force || initial || !pageHidden()) {
+      loadUsage(force);
+      loadDaily(force);
+      loadGoModelUsage(force);
+    }
   } catch (err) {
+    // 失败后也按 refreshSeconds 退避，避免每秒重试形成请求风暴。
+    state.nextAt = Date.now() + refreshDelayMs(state.data);
     renderGoGlance(state.data?.providers || [], true);
+    renderAntigravityGlance(state.data?.providers || [], true);
+    renderCodexGlance(state.data?.providers || [], true);
+    renderOtherGlance(state.data?.providers || [], true);
+    geminiLoadFailed = true;
+    updateGeminiOfficial();
     showBanner(`刷新失败：${err.message}`);
   } finally {
     setLoading(false);
@@ -3805,6 +5745,8 @@ async function loadConfig() {
     renderGoSubscriptions(
       (config.providers && config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || []
     );
+    renderAntigravitySettings(config.providers && config.providers.antigravity);
+    renderGeminiWebSettings(config.providers && config.providers.geminiWeb);
     if (state.data) {
       renderAccountsSummary();
       renderGoTrends();
@@ -4285,6 +6227,441 @@ deepseekPlatformClear.addEventListener('click', async () => {
   }
 });
 
+const antigravityStatusEl = document.querySelector('#antigravity-status');
+const antigravityToggleBtn = document.querySelector('#antigravity-toggle');
+const antigravityResultEl = document.querySelector('#antigravity-result');
+const antigravityAccountsEl = document.querySelector('#antigravity-accounts');
+const antigravityAccountForm = document.querySelector('#antigravity-account-form');
+const antigravityAccountResultEl = document.querySelector('#antigravity-account-result');
+
+function renderAntigravitySettings(ag) {
+  if (!antigravityStatusEl || !antigravityToggleBtn) return;
+  const info = ag || {};
+  const enabled = info.enabled === true;
+  antigravityStatusEl.replaceChildren();
+  const row = el('div', 'account-row');
+  const main = el('div', 'account-main');
+  main.append(el('div', 'account-name', enabled ? '已启用 · 显示在总览与账户额度' : '未启用'));
+  const sources = [];
+  if (info.hasAgyCli) sources.push('官方 agy CLI 已就绪');
+  if (info.hasSamples) {
+    const acct = info.sampleAccount ? `（${info.sampleAccount}）` : '';
+    sources.push(`本机额度采样已就绪${acct}`);
+  }
+  if (!info.hasAgyCli && !info.hasSamples) sources.push('暂未检测到 agy CLI 或本机额度采样');
+  sources.push(`本机会话库 ${Number(info.conversationCount || 0)} 个`);
+  main.append(el('div', 'account-path', sources.join(' · ')));
+  row.append(main);
+  antigravityStatusEl.append(row);
+  antigravityToggleBtn.textContent = enabled ? '停用 Google Antigravity' : '启用 Google Antigravity';
+  antigravityToggleBtn.dataset.enabled = enabled ? '1' : '0';
+
+  if (antigravityAccountsEl) {
+    antigravityAccountsEl.replaceChildren();
+    const configured = Array.isArray(info.accounts) ? info.accounts : [];
+    const discovered = Array.isArray(info.discoveredAccounts) ? info.discoveredAccounts : [];
+    const seenEmails = new Set();
+    for (const acc of configured) {
+      if (acc.email) seenEmails.add(String(acc.email).toLowerCase());
+      const item = el('div', 'account-row');
+      const m = el('div', 'account-main');
+      const title = el('div', 'account-name', acc.name || acc.email || acc.id);
+      if (acc.plan) title.append(el('span', 'tag', acc.plan));
+      title.append(el('span', 'tag managed', '已配置'));
+      m.append(title);
+      m.append(el('div', 'account-path', acc.email || '未绑定邮箱'));
+      const act = el('div', 'account-actions');
+      const del = el('button', 'btn small', '移除');
+      del.type = 'button';
+      del.addEventListener('click', async () => {
+        del.disabled = true;
+        try {
+          await api(`/api/antigravity/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' });
+          await loadConfig();
+          await load(true);
+        } catch (err) {
+          if (antigravityAccountResultEl) {
+            antigravityAccountResultEl.className = 'form-result err';
+            antigravityAccountResultEl.textContent = `移除失败：${err.message}`;
+          }
+          del.disabled = false;
+        }
+      });
+      act.append(del);
+      item.append(m, act);
+      antigravityAccountsEl.append(item);
+    }
+    for (const acc of discovered) {
+      if (acc.email && seenEmails.has(String(acc.email).toLowerCase())) continue;
+      const item = el('div', 'account-row');
+      const m = el('div', 'account-main');
+      const title = el('div', 'account-name', acc.name || acc.email || '本机发现账号');
+      if (acc.planName) title.append(el('span', 'tag', acc.planName));
+      title.append(el('span', 'tag', acc.active ? '当前活跃 · 自动发现' : '自动发现'));
+      m.append(title);
+      const subParts = [];
+      if (acc.email) subParts.push(acc.email);
+      if (acc.source) subParts.push(acc.source);
+      m.append(el('div', 'account-path', subParts.join(' · ') || '来自本机采样'));
+      item.append(m);
+      antigravityAccountsEl.append(item);
+    }
+    if (!configured.length && !discovered.length) {
+      antigravityAccountsEl.append(el('div', 'account-path muted', '暂无额外账号，可在下方手动添加。'));
+    }
+  }
+}
+
+if (antigravityAccountForm) {
+  antigravityAccountForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(antigravityAccountForm);
+    const name = String(form.get('name') || '').trim();
+    const email = String(form.get('email') || '').trim();
+    const plan = String(form.get('plan') || '').trim();
+    if (!name) return;
+    if (antigravityAccountResultEl) {
+      antigravityAccountResultEl.className = 'form-result';
+      antigravityAccountResultEl.textContent = '添加中…';
+    }
+    try {
+      await api('/api/antigravity/accounts', {
+        method: 'POST',
+        body: { name, ...(email ? { email } : {}), ...(plan ? { plan } : {}) }
+      });
+      antigravityAccountForm.reset();
+      await loadConfig();
+      await load(true);
+      if (antigravityAccountResultEl) {
+        antigravityAccountResultEl.className = 'form-result ok';
+        antigravityAccountResultEl.textContent = '已添加到 Antigravity 用户池';
+      }
+    } catch (err) {
+      if (antigravityAccountResultEl) {
+        antigravityAccountResultEl.className = 'form-result err';
+        antigravityAccountResultEl.textContent = `添加失败：${err.message}`;
+      }
+    }
+  });
+}
+
+if (antigravityToggleBtn) {
+  antigravityToggleBtn.addEventListener('click', async () => {
+    const nextEnabled = antigravityToggleBtn.dataset.enabled !== '1';
+    antigravityToggleBtn.disabled = true;
+    antigravityResultEl.className = 'form-result';
+    antigravityResultEl.textContent = nextEnabled ? '正在启用…' : '正在停用…';
+    try {
+      await api('/api/antigravity', { method: 'PUT', body: { enabled: nextEnabled } });
+      await loadConfig();
+      await load(true);
+      antigravityResultEl.className = 'form-result ok';
+      antigravityResultEl.textContent = nextEnabled ? '已启用并刷新额度' : '已停用';
+    } catch (err) {
+      antigravityResultEl.className = 'form-result err';
+      antigravityResultEl.textContent = `操作失败：${err.message}`;
+    } finally {
+      antigravityToggleBtn.disabled = false;
+    }
+  });
+}
+
+const geminiWebStatusEl = document.querySelector('#gemini-web-status');
+const geminiWebAccountsEl = document.querySelector('#gemini-web-accounts');
+const geminiWebAccountForm = document.querySelector('#gemini-web-account-form');
+const geminiWebAccountResultEl = document.querySelector('#gemini-web-account-result');
+const geminiWebConfigForm = document.querySelector('#gemini-web-config-form');
+const geminiWebToggleBtn = document.querySelector('#gemini-web-toggle');
+const geminiWebResultEl = document.querySelector('#gemini-web-result');
+const geminiWebLogForm = document.querySelector('#gemini-web-log-form');
+const geminiWebLogAccountEl = document.querySelector('#gemini-web-log-account');
+const geminiWebLogResultEl = document.querySelector('#gemini-web-log-result');
+const geminiWebDownloadBtn = document.querySelector('#gemini-web-download-script');
+const geminiWebCopyBtn = document.querySelector('#gemini-web-copy-script');
+const geminiScriptResult = document.querySelector('#gw-script-result');
+const gwPasteAccountEl = document.querySelector('#gw-paste-account');
+const gwPaste = document.querySelector('#gw-paste-input');
+const gwSave = document.querySelector('#gw-paste-save');
+const gwResult = document.querySelector('#gw-paste-result');
+let gwPreview = null;
+if (gwPaste && gwSave) {
+  gwPaste.addEventListener('input', async () => {
+    gwSave.disabled = true;
+    gwPreview = null;
+    gwResult.className = 'form-result';
+    gwResult.textContent = '';
+    if (!gwPaste.value.trim()) return;
+    try {
+      const { parseGeminiUsage } = await import('./gemini-quota.js');
+      gwPreview = parseGeminiUsage(gwPaste.value);
+      if (!gwPreview) throw new Error('未识别到用量，请复制窗口标题和对应的百分比');
+      const left = win => win ? googlePercent(100 - win.usedPercent) : '—';
+      gwResult.textContent = '剩余 · 5 小时 ' + left(gwPreview.fiveHour) + ' · 每周 ' + left(gwPreview.weekly);
+      gwSave.disabled = false;
+    } catch (err) {
+      gwResult.textContent = err.message;
+      gwResult.className = 'form-result err';
+    }
+  });
+  gwSave.addEventListener('click', async () => {
+    if (!gwPreview || gwSave.disabled) return;
+    gwSave.disabled = gwPaste.disabled = true;
+    try {
+      const provider = state.data?.providers?.find(p => p.kind === 'gemini-web');
+      if (!provider || !Object.hasOwn(provider, 'official')) throw new Error('请启用 Gemini 网页端并确认已加载新版服务');
+      const accountId = gwPasteAccountEl?.value || 'default';
+      const result = await api('/api/gemini-web/sync', { method: 'POST', body: { official: gwPreview, accountId } });
+      gwPreview = null;
+      gwPaste.value = '';
+      gwResult.className = 'form-result ok';
+      gwResult.textContent = result.updated ? '快照已保存，本地记账未变' : '已保留较新的官网数据';
+      geminiViewKey = '';
+      await load(true);
+    } catch (err) {
+      gwResult.textContent = err.message;
+      gwResult.className = 'form-result err';
+      gwSave.disabled = false;
+    } finally {
+      gwPaste.disabled = false;
+    }
+  });
+}
+
+function populateGeminiAccountSelects(accounts) {
+  const list = Array.isArray(accounts) && accounts.length
+    ? accounts
+    : [{ id: 'default', name: '主账号', authIndex: 0 }];
+  for (const select of [gwPasteAccountEl, geminiWebLogAccountEl]) {
+    if (!select) continue;
+    const prev = select.value;
+    select.replaceChildren(...list.map((acc) => {
+      const opt = el('option', '', `${acc.name || acc.id}（u/${Number(acc.authIndex || 0)}）`);
+      opt.value = acc.id;
+      return opt;
+    }));
+    if (prev && list.some((acc) => acc.id === prev)) select.value = prev;
+  }
+}
+
+function renderGeminiWebSettings(gw) {
+  if (!geminiWebStatusEl || !geminiWebToggleBtn) return;
+  const info = gw || {};
+  const enabled = info.enabled === true;
+  geminiWebStatusEl.replaceChildren();
+  const row = el('div', 'account-row');
+  const main = el('div', 'account-main');
+  main.append(el('div', 'account-name', enabled ? `已启用 · ${info.planName || 'Google AI Pro'}` : '未启用'));
+  const parts = [];
+  if (info.limits) {
+    parts.push(`参考上限：对话 ${info.limits.prompts}/日 · 研报 ${info.limits.deepResearch} · 图像 ${info.limits.images}/日`);
+  }
+  if (info.lastSyncAt) {
+    parts.push(`最近记录：${fmtAgo(info.lastSyncAt)}（${info.lastSyncSource === 'userscript' ? '油猴脚本' : '手动'}）`);
+  } else {
+    parts.push('暂无本地记账记录');
+  }
+  main.append(el('div', 'account-path', parts.join(' · ')));
+  row.append(main);
+  geminiWebStatusEl.append(row);
+  geminiWebToggleBtn.textContent = enabled ? '停用 Gemini 网页端' : '启用 Gemini 网页端';
+  geminiWebToggleBtn.dataset.enabled = enabled ? '1' : '0';
+
+  const accounts = Array.isArray(info.accounts) && info.accounts.length
+    ? info.accounts
+    : [{ id: 'default', name: '主账号', authIndex: 0, plan: info.plan || 'pro', isDefault: true }];
+  populateGeminiAccountSelects(accounts);
+  if (geminiWebAccountsEl) {
+    geminiWebAccountsEl.replaceChildren();
+    for (const acc of accounts) {
+      const item = el('div', 'account-row');
+      const m = el('div', 'account-main');
+      const title = el('div', 'account-name', acc.name || acc.id);
+      title.append(el('span', 'tag', `u/${Number(acc.authIndex || 0)}`));
+      title.append(el('span', 'tag', acc.plan === 'ultra' ? 'AI Ultra' : acc.plan === 'free' ? 'Free' : 'AI Pro'));
+      if (acc.isDefault || acc.id === 'default') title.append(el('span', 'tag managed', '默认'));
+      m.append(title);
+      m.append(el('div', 'account-path', gwUsageUrl(acc.authIndex || 0).replace(/^https:\/\//, '')));
+      item.append(m);
+      if (!acc.isDefault && acc.id !== 'default') {
+        const act = el('div', 'account-actions');
+        const del = el('button', 'btn small', '移除');
+        del.type = 'button';
+        del.addEventListener('click', async () => {
+          del.disabled = true;
+          try {
+            await api(`/api/gemini-web/accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' });
+            if (state.gwSelection === acc.id) state.gwSelection = 'default';
+            geminiViewKey = '';
+            await loadConfig();
+            await load(true);
+          } catch (err) {
+            if (geminiWebAccountResultEl) {
+              geminiWebAccountResultEl.className = 'form-result err';
+              geminiWebAccountResultEl.textContent = `移除失败：${err.message}`;
+            }
+            del.disabled = false;
+          }
+        });
+        act.append(del);
+        item.append(act);
+      }
+      geminiWebAccountsEl.append(item);
+    }
+  }
+
+  if (geminiWebConfigForm) {
+    const planSelect = geminiWebConfigForm.elements.plan;
+    if (planSelect && info.plan) planSelect.value = info.plan;
+    if (info.limits) {
+      geminiWebConfigForm.elements.promptsLimit.placeholder = String(info.limits.prompts);
+      geminiWebConfigForm.elements.deepResearchLimit.placeholder = String(info.limits.deepResearch);
+      geminiWebConfigForm.elements.imagesLimit.placeholder = String(info.limits.images);
+    }
+  }
+}
+
+if (geminiWebAccountForm) {
+  geminiWebAccountForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(geminiWebAccountForm);
+    const name = String(form.get('name') || '').trim();
+    const authIndex = Number(form.get('authIndex') || 0);
+    const plan = String(form.get('plan') || 'pro');
+    if (!name) return;
+    if (geminiWebAccountResultEl) {
+      geminiWebAccountResultEl.className = 'form-result';
+      geminiWebAccountResultEl.textContent = '添加中…';
+    }
+    try {
+      await api('/api/gemini-web/accounts', {
+        method: 'POST',
+        body: { name, authIndex, plan }
+      });
+      geminiWebAccountForm.reset();
+      geminiWebAccountForm.elements.authIndex.value = String(Math.min(10, authIndex + 1));
+      geminiViewKey = '';
+      await loadConfig();
+      await load(true);
+      if (geminiWebAccountResultEl) {
+        geminiWebAccountResultEl.className = 'form-result ok';
+        geminiWebAccountResultEl.textContent = '已添加到 Gemini 网页端用户池';
+      }
+    } catch (err) {
+      if (geminiWebAccountResultEl) {
+        geminiWebAccountResultEl.className = 'form-result err';
+        geminiWebAccountResultEl.textContent = `添加失败：${err.message}`;
+      }
+    }
+  });
+}
+
+if (geminiWebToggleBtn) {
+  geminiWebToggleBtn.addEventListener('click', async () => {
+    const nextEnabled = geminiWebToggleBtn.dataset.enabled !== '1';
+    geminiWebToggleBtn.disabled = true;
+    geminiWebResultEl.className = 'form-result';
+    geminiWebResultEl.textContent = nextEnabled ? '正在启用…' : '正在停用…';
+    try {
+      await api('/api/gemini-web', { method: 'PUT', body: { enabled: nextEnabled } });
+      await loadConfig();
+      await load(true);
+      geminiWebResultEl.className = 'form-result ok';
+      geminiWebResultEl.textContent = nextEnabled ? '已启用并刷新' : '已停用';
+    } catch (err) {
+      geminiWebResultEl.className = 'form-result err';
+      geminiWebResultEl.textContent = `操作失败：${err.message}`;
+    } finally {
+      geminiWebToggleBtn.disabled = false;
+    }
+  });
+}
+
+if (geminiWebConfigForm) {
+  geminiWebConfigForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(geminiWebConfigForm);
+    const plan = String(form.get('plan') || 'pro');
+    const pLim = String(form.get('promptsLimit') || '').trim();
+    const drLim = String(form.get('deepResearchLimit') || '').trim();
+    const imgLim = String(form.get('imagesLimit') || '').trim();
+    const limits = {};
+    if (pLim) limits.prompts = Number(pLim);
+    if (drLim) limits.deepResearch = Number(drLim);
+    if (imgLim) limits.images = Number(imgLim);
+    geminiWebResultEl.className = 'form-result';
+    geminiWebResultEl.textContent = '保存中…';
+    try {
+      await api('/api/gemini-web', {
+        method: 'PUT',
+        body: { enabled: true, plan, limits: Object.keys(limits).length ? limits : null }
+      });
+      await loadConfig();
+      await load(true);
+      geminiWebResultEl.className = 'form-result ok';
+      geminiWebResultEl.textContent = '已保存套餐与参考限额';
+    } catch (err) {
+      geminiWebResultEl.className = 'form-result err';
+      geminiWebResultEl.textContent = `保存失败：${err.message}`;
+    }
+  });
+}
+
+if (geminiWebLogForm) {
+  geminiWebLogForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(geminiWebLogForm);
+    const payload = {
+      accountId: String(form.get('accountId') || 'default'),
+      prompts: Number(form.get('prompts') || 0),
+      deepResearch: Number(form.get('deepResearch') || 0),
+      images: Number(form.get('images') || 0),
+      tokens: Number(form.get('tokens') || 0)
+    };
+    if (!payload.prompts && !payload.deepResearch && !payload.images && !payload.tokens) {
+      geminiWebLogResultEl.className = 'form-result err';
+      geminiWebLogResultEl.textContent = '请至少填写一项大于 0 的数量';
+      return;
+    }
+    geminiWebLogResultEl.className = 'form-result';
+    geminiWebLogResultEl.textContent = '记录中…';
+    try {
+      await api('/api/gemini-web/sync', { method: 'POST', body: payload });
+      geminiWebLogForm.reset();
+      await loadConfig();
+      await load(true);
+      geminiWebLogResultEl.className = 'form-result ok';
+      geminiWebLogResultEl.textContent = '已记入今日并同步归档';
+    } catch (err) {
+      geminiWebLogResultEl.className = 'form-result err';
+      geminiWebLogResultEl.textContent = `记录失败：${err.message}`;
+    }
+  });
+}
+
+if (geminiWebDownloadBtn) {
+  geminiWebDownloadBtn.addEventListener('click', () => {
+    window.location.href = '/api/gemini-web/userscript.user.js';
+  });
+}
+
+if (geminiWebCopyBtn) {
+  geminiWebCopyBtn.addEventListener('click', async () => {
+    geminiScriptResult.className = 'form-result';
+    geminiScriptResult.textContent = '正在获取脚本…';
+    try {
+      const resp = await fetch('/api/gemini-web/userscript.user.js');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const text = await resp.text();
+      await navigator.clipboard.writeText(text);
+      geminiScriptResult.className = 'form-result ok';
+      geminiScriptResult.textContent = '脚本已复制，请在脚本管理器中粘贴保存。请勿分享此脚本。';
+    } catch (err) {
+      geminiScriptResult.className = 'form-result err';
+      geminiScriptResult.textContent = `复制失败：${err.message}`;
+    }
+  });
+}
+
 const dailyRangeEl = document.querySelector('#daily-range');
 if (dailyRangeEl) {
   dailyRangeEl.addEventListener('change', () => {
@@ -4342,7 +6719,9 @@ const TREND_KEYS = [
   ['codexTokens', 'Codex', 'codex', '#c15f3c'],
   ['deepseekTokens', 'DeepSeek', 'deepseek', '#bb8a52'],
   ['opencodeTokens', 'OpenCode Go', 'opencode', '#7e8f6b'],
-  ['opencodeOtherTokens', '其它路由', 'other', '#9c958c']
+  ['opencodeOtherTokens', '其它路由', 'other', '#9c958c'],
+  ['antigravityTokens', 'Google Antigravity（客户端）', 'antigravity', '#2563eb'],
+  ['geminiWebTokens', 'Gemini 网页端', 'gemini-web', '#7c3aed']
 ];
 
 function totalOf(entry) {
@@ -4663,7 +7042,10 @@ async function checkBuild() {
     /* 忽略：拿不到版本不影响使用 */
   }
 }
-setInterval(checkBuild, 60 * 1000);
+setInterval(() => {
+  if (pageHidden()) return;
+  checkBuild();
+}, 60 * 1000);
 checkBuild();
 
 let resizeTimer = null;
@@ -4822,18 +7204,34 @@ function initDashboardSidebar() {
 }
 
 initDashboardSidebar();
+const sidebarThemeToggle = document.querySelector('#sidebar-theme-toggle');
+if (sidebarThemeToggle) {
+  sidebarThemeToggle.addEventListener('click', () => {
+    const nextMode = document.documentElement.dataset.mode === 'dark' ? 'light' : 'dark';
+    setThemeMode(nextMode);
+  });
+}
 refreshBtn.addEventListener('click', () => load(true));
 autoEl.addEventListener('change', () => {
   state.auto = autoEl.checked;
   updateTimers();
 });
 
-setInterval(() => {
+function pollTick() {
+  if (pageHidden()) return;
   updateTimers();
   if (state.auto && !state.loading && state.data && Date.now() >= state.nextAt) {
     load(false);
   }
-}, 1000);
+}
+setInterval(pollTick, 1000);
+// 回到前台：恢复轮询并立即刷新一次；隐藏期间不排任何定时请求。
+document.addEventListener('visibilitychange', () => {
+  if (pageHidden()) return;
+  updateTimers();
+  if (state.auto && !state.loading) load(false);
+  checkBuild();
+});
 
 toggleNewapiFields();
 renderIcons();
@@ -4841,15 +7239,3 @@ loadTheme();
 loadConfig();
 load(false);
 resumeDeviceLogin();
-
-
-
-
-
-
-
-
-
-
-
-

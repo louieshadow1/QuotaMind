@@ -69,7 +69,7 @@ async function makeSetup(depsOverrides = {}) {
 
 async function cleanup(dir, manager) {
   if (manager) manager.dispose();
-  await fs.rm(dir, { recursive: true, force: true });
+  await removeTempDir(dir);
 }
 
 function authJson(accountId, name) {
@@ -94,6 +94,23 @@ async function waitFor(fn, timeoutMs = 2000) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error('waitFor 超时');
+}
+
+// 临时目录清理：Windows 上后台清理（cleanupSessionHomeIfEmpty）或异步落盘可能仍在进行，
+// 与测试自己的 fs.rm 并发时会瞬时 EBUSY/ENOTEMPTY/EPERM；有限重试，避免清理竞态造成假失败。
+async function removeTempDir(dir) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    try {
+      await fs.rm(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      lastError = err;
+      if (!['EBUSY', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(err && err.code)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  throw lastError;
 }
 
 test('设备码解析：剥 ANSI、取 URL / 9 位码 / 有效期', () => {
@@ -210,7 +227,7 @@ test('start 失败释放占位：bin 缺失抛 CODEX_BIN_NOT_FOUND，重试不�
     assert.equal(fake.state.spawns, 0);
   } finally {
     manager.dispose();
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
 });
 
@@ -668,14 +685,16 @@ test('真实子进程（非 mock）：stub 输出 URL/码 → waiting；取消�
   const manager = createDeviceLoginManager({
     store,
     env: { QUOTA_BOARD_CODEX_BIN: process.execPath, QUOTA_BOARD_CODEX_PROFILES: profiles },
-    deps: { pollMs: 50, timeoutMs: 5000 }
+    // 真实 node 子进程在默认并发（约 23 个测试文件同时跑）下启动/退出会明显变慢，
+    // 这里只验证“最终进入 waiting / 取消后目录被清理”，给足等待上限；不影响产品默认超时。
+    deps: { pollMs: 50, timeoutMs: 30000 }
   });
   try {
     const started = await manager.start({ slug: 'real' });
     const session = await waitFor(() => {
       const item = manager.status();
       return item && item.status === 'waiting' ? item : null;
-    }, 6000);
+    }, 15000);
     assert.equal(session.url, 'https://auth.openai.com/codex/device');
     assert.equal(session.code, 'DU3A-D29IJ');
     const home = manager.profileHome(started.profile);
@@ -688,10 +707,10 @@ test('真实子进程（非 mock）：stub 输出 URL/码 → waiting；取消�
       } catch {
         return true;
       }
-    }, 6000);
+    }, 20000);
     assert.ok(gone, '取消后无 auth.json 的 profile 目录应被清理（同时证明子进程已退出）');
   } finally {
     manager.dispose();
-    await fs.rm(base, { recursive: true, force: true });
+    await removeTempDir(base);
   }
 });

@@ -1,5 +1,6 @@
 import http from 'node:http';
 import net from 'node:net';
+import { timingSafeEqual, randomBytes } from 'node:crypto';
 import { promises as fs, readFileSync, openSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
@@ -7,7 +8,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStore, expandHome, ConfigWriteError } from './lib/config.mjs';
 import { createGoOfficialEstimateReader } from './lib/go-official-estimate.mjs';
-import { opencodeModelUsageForSubscriptions } from './lib/opencode-model-service.mjs';
+import { goAccounting, reconcileGoDays, opencodeModelUsageForSubscriptions } from './lib/opencode-model-service.mjs';
+import { readClawGo, addClawDays, addClawUsage } from './lib/claw-go.mjs';
+import { readByomBindings, resolveCodexByomAccount, resolveOpencodeByomSubscription } from './lib/byom-bindings.mjs';
 import { describeOpencodeGoKeyProblem, isOpencodeGoKey } from './lib/opencode-key.mjs';
 import {
   parseWinInetProxy,
@@ -28,6 +31,27 @@ import {
   fetchRelay,
   resolveOpencodeGoKey
 } from './lib/adapters.mjs';
+import {
+  fetchAntigravityUsage,
+  collectAntigravityUsage,
+  inspectAntigravitySources
+} from './lib/antigravity.mjs';
+import {
+  GEMINI_WEB_PLANS,
+  GEMINI_WEB_BUCKETS,
+  resolveGeminiWebPlan,
+  resolveGeminiWebLimits,
+  normalizeGeminiWebAccounts,
+  resolveGeminiWebAccountId,
+  readGeminiWebState,
+  recordGeminiWebUsage,
+  collectGeminiWebUsage,
+  fetchGeminiWebQuota,
+  ensureGeminiWebSyncToken,
+  buildGeminiWebUserscript
+} from './lib/gemini-web.mjs';
+import { saveGeminiOfficial } from './lib/gemini-official.mjs';
+import { fetchGeminiOfficialViaCdp } from './lib/gemini-cdp.mjs';
 import {
   archivedCodexAccounts,
   codexAccountAllowsRefresh,
@@ -54,6 +78,7 @@ import {
 import {
   collectUsage,
   collectDailyUsage,
+  applyAntigravityDays,
   accountIdFromHistoryKey,
   buildCodexSummary,
   buildDailyCodexAccounts,
@@ -344,7 +369,7 @@ const MIME = {
 
 const PUBLIC_ASSETS = new Set([
   'index.html', 'app.js', 'style.css', 'icon.ico', 'theme-boot.js',
-  'widget.html', 'widget.js', 'widget.css', 'go-model-limits.json', 'go-quota-estimate.js',
+  'widget.html', 'widget.js', 'widget.css', 'go-model-limits.json', 'go-quota-estimate.js', 'gemini-quota.js',
   'vendor/echarts.min.js', 'vendor/lucide.min.js', 'vendor/README.md',
   'vendor/licenses/echarts-LICENSE.txt', 'vendor/licenses/echarts-NOTICE.txt', 'vendor/licenses/lucide-LICENSE.txt'
 ]);
@@ -377,6 +402,15 @@ const API_ROUTES = [
   { test: (p) => p === '/api/opencode-go/subscriptions', methods: ['POST'] },
   { test: (p) => /^\/api\/opencode-go\/subscriptions\/[^/]+$/.test(p), methods: ['PUT', 'DELETE'] },
   { test: (p) => p === '/api/deepseek-key' || p === '/api/deepseek-platform-token', methods: ['PUT', 'DELETE'] },
+  { test: (p) => p === '/api/antigravity', methods: ['PUT'] },
+  { test: (p) => p === '/api/antigravity/accounts', methods: ['GET', 'POST'] },
+  { test: (p) => /^\/api\/antigravity\/accounts\/[^/]+$/.test(p), methods: ['PUT', 'DELETE'] },
+  { test: (p) => p === '/api/gemini-web', methods: ['PUT'] },
+  { test: (p) => p === '/api/gemini-web/accounts', methods: ['GET', 'POST'] },
+  { test: (p) => /^\/api\/gemini-web\/accounts\/[^/]+$/.test(p), methods: ['PUT', 'DELETE'] },
+  { test: (p) => p === '/api/gemini-web/sync', methods: ['POST'] },
+  { test: (p) => p === '/api/gemini-web/sync-cdp', methods: ['POST'] },
+  { test: (p) => p === '/api/gemini-web/userscript.user.js', methods: ['GET'] },
   { test: (p) => isCodexDeviceLoginPath(p), methods: ['GET', 'POST', 'DELETE'] }
 ];
 
@@ -434,13 +468,86 @@ async function getDeepseekPlatformData(store, config) {
  * 每日用量：采集 → 并入长期存档（data/daily-history.json）→ 一律从存档重建序列。
  * 这样即使数据源只保留最近 30 天（DeepSeek 官方），更早的历史也不会消失。
  */
+const DAILY_REPORT_TTL_MS = 120 * 1000;
+const MAX_DAILY_COLLECT_DAYS = 3650;
+
+/** 单次每日采集 + 存档合并；由 getDailyReport 的 single-flight 保证同一缓存同时只跑一份。 */
+async function rebuildDailyReport(store, cache, now, config, claw) {
+  let writeFailed = false;
+  let dailyWarning = null;
+  const platform = await getDeepseekPlatformData(store, config);
+  const codexDailySnapshots = await readCodexDailySnapshots(store);
+  const collected = await collectDailyUsage({
+    forArchive: true,
+    skipSessions: claw?.skipSessions,
+    codexAccounts: codexAccountsForUsage(config),
+    days: MAX_DAILY_COLLECT_DAYS,
+    now,
+    opencodeProviders: ((config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || [])
+      .map((sub) => sub.provider)
+      .filter(Boolean),
+    deepseekDaily: platform && Array.isArray(platform.daily) ? platform.daily : null,
+    antigravityEnabled: (config.providers.antigravity || {}).enabled === true,
+    geminiWebEnabled: (config.providers.geminiWeb || {}).enabled === true,
+    dataDir: store.dataDir,
+    codexDailySnapshots
+  });
+  if (collected.codexDailySnapshots) {
+    await writeCodexDailySnapshots(store, collected.codexDailySnapshots);
+  }
+  // P1-03：与手工导入共用同一把历史写锁（F4 withHistoryLock，按文件路径），读-改-写串行。
+  // P1-06：读存档改用 F4 的 readHistory —— 损坏时先备份 .corrupt-<ts>.json 再重建，接口不 500。
+  const history = await lockDailyHistory(store, async () => {
+    const loaded = await readHistory(store);
+    dailyWarning = loaded.warning || null;
+    const merged = mergeSeriesIntoHistory(loaded.history, collected.series);
+    try {
+      // P1-06：原子写（tmp + rename），失败抛 HISTORY_WRITE_FAILED；归档轮失败只降级为 warning。
+      await writeHistory(store, loaded.history);
+      if (merged.addedDays || merged.updatedDays) invalidateUsageCache(store);
+    } catch {
+      writeFailed = true;
+      console.error('[quota-board] 后台历史存档写入失败');
+      if (!dailyWarning) {
+        dailyWarning = {
+          code: 'history-write-failed',
+          message: '历史存档写入失败（磁盘或权限问题），本次仅内存生效'
+        };
+      }
+    }
+    return loaded.history;
+  });
+  // C3：/api/daily 根 codexAccounts 需要 {id,name,planName}，供热力图 tooltip 把 codexByAccount 还原成账号名。
+  // 计划名只能从 codex-history.json 的历史快照里拿（官方 profiles/me 不返回 plan_type）。
+  const codexHistoryForDaily = await readCodexHistory(store);
+  const codexMeta = {
+    accounts: (collected.codexAccounts || []).length,
+    accountList: buildDailyCodexAccounts({
+      accounts: collected.codexAccounts || [],
+      history: codexHistoryForDaily,
+      // G8：把日存档也传进去，孤儿账号（有 codexByAccount 但不在账号列表）也要出现在 codexAccounts。
+      days: history.days
+    }),
+    stale: collected.codexStale || [],
+    deepseekSource: collected.deepseekSource || 'local'
+  };
+  cache.history = history;
+  cache.antigravityRoutes = collected.antigravityRoutes;
+  cache.goProjections = new Map(collected.series.filter(day => day.opencodeTokens || day.opencodeOtherTokens)
+    .map(day => [day.date, day]));
+  cache.codexMeta = codexMeta;
+  cache.dailyWarning = dailyWarning;
+  cache.expiresAt = writeFailed ? 0 : Date.now() + DAILY_REPORT_TTL_MS;
+}
+
 async function getDailyReport(store, force = false, days = 371) {
   const now = Date.now();
-  const ttl = 120 * 1000;
-  const MAX_COLLECT_DAYS = 3650;
+  const config = await store.load();
+  const claw = await readClawGo(store.dataDir, config.providers.opencodeGo?.subscriptions, { force });
+  const accounting = goAccounting(claw, force);
   let cache = dailyCaches.get(store);
   if (!cache) {
-    cache = { expiresAt: 0, history: null };
+    cache = { expiresAt: 0, history: null, pending: null };
     dailyCaches.set(store, cache);
   }
 
@@ -448,66 +555,34 @@ async function getDailyReport(store, force = false, days = 371) {
   let codexMeta = cache.codexMeta || { accounts: 0, stale: [] };
   let dailyWarning = cache.dailyWarning || null;
   if (force || !history || Date.now() >= cache.expiresAt) {
-    let writeFailed = false;
-    const config = await store.load();
-    const platform = await getDeepseekPlatformData(store, config);
-    const codexDailySnapshots = await readCodexDailySnapshots(store);
-    const collected = await collectDailyUsage({
-      codexAccounts: codexAccountsForUsage(config),
-      days: MAX_COLLECT_DAYS,
-      now,
-      opencodeProviders: ((config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || [])
-        .map((sub) => sub.provider)
-        .filter(Boolean),
-      deepseekDaily: platform && Array.isArray(platform.daily) ? platform.daily : null,
-      codexDailySnapshots
-    });
-    if (collected.codexDailySnapshots) {
-      await writeCodexDailySnapshots(store, collected.codexDailySnapshots);
+    // single-flight：并发 /api/daily（或归档与请求同时到达）共用同一轮全量采集 + 写盘。
+    if (!cache.pending) {
+      const pending = rebuildDailyReport(store, cache, now, config, claw);
+      cache.pending = pending;
+      // 独立清理链：等待者仍拿到原始 pending 的结果/异常，这里只负责复位标记。
+      pending
+        .finally(() => {
+          if (cache.pending === pending) cache.pending = null;
+        })
+        .catch(() => {});
     }
-    // P1-03：与手工导入共用同一把历史写锁（F4 withHistoryLock，按文件路径），读-改-写串行。
-    // P1-06：读存档改用 F4 的 readHistory —— 损坏时先备份 .corrupt-<ts>.json 再重建，接口不 500。
-    history = await lockDailyHistory(store, async () => {
-      const loaded = await readHistory(store);
-      dailyWarning = loaded.warning || null;
-      const merged = mergeSeriesIntoHistory(loaded.history, collected.series);
-      try {
-        // P1-06：原子写（tmp + rename），失败抛 HISTORY_WRITE_FAILED；归档轮失败只降级为 warning。
-        await writeHistory(store, loaded.history);
-        if (merged.addedDays || merged.updatedDays) invalidateUsageCache(store);
-      } catch {
-        writeFailed = true;
-        console.error('[quota-board] 后台历史存档写入失败');
-        if (!dailyWarning) {
-          dailyWarning = {
-            code: 'history-write-failed',
-            message: '历史存档写入失败（磁盘或权限问题），本次仅内存生效'
-          };
-        }
-      }
-      return loaded.history;
-    });
-    // C3：/api/daily 根 codexAccounts 需要 {id,name,planName}，供热力图 tooltip 把 codexByAccount 还原成账号名。
-    // 计划名只能从 codex-history.json 的历史快照里拿（官方 profiles/me 不返回 plan_type）。
-    const codexHistoryForDaily = await readCodexHistory(store);
-    codexMeta = {
-      accounts: (collected.codexAccounts || []).length,
-      accountList: buildDailyCodexAccounts({
-        accounts: collected.codexAccounts || [],
-        history: codexHistoryForDaily,
-        // G8：把日存档也传进去，孤儿账号（有 codexByAccount 但不在账号列表）也要出现在 codexAccounts。
-        days: history.days
-      }),
-      stale: collected.codexStale || [],
-      deepseekSource: collected.deepseekSource || 'local'
-    };
-    cache.history = history;
-    cache.codexMeta = codexMeta;
-    cache.dailyWarning = dailyWarning;
-    cache.expiresAt = writeFailed ? 0 : Date.now() + ttl;
+    await cache.pending;
+    history = cache.history;
+    codexMeta = cache.codexMeta || codexMeta;
+    dailyWarning = cache.dailyWarning || null;
   }
 
   const series = buildSeriesFromHistory(history, days, undefined, now);
+  reconcileGoDays(series, cache.goProjections, await accounting, config.providers.opencodeGo.subscriptions);
+  addClawDays(series, claw);
+  const byomBindings = await readByomBindings(store.dataDir);
+  const codexAccountList = Array.isArray(codexMeta.accountList) ? codexMeta.accountList : [];
+  const boundCodex = resolveCodexByomAccount(byomBindings, codexAccountList.filter((account) => !account?.orphan));
+  const boundGo = resolveOpencodeByomSubscription(byomBindings, config.providers.opencodeGo?.subscriptions || []);
+  applyAntigravityDays(series, cache.antigravityRoutes, {
+    codexAccountId: boundCodex?.id || null,
+    opencodeProvider: boundGo?.provider || null
+  });
   const totals = series.reduce(
     (acc, entry) => {
       acc.codexTokens += entry.codexTokens;
@@ -517,6 +592,8 @@ async function getDailyReport(store, force = false, days = 371) {
       acc.opencodeCostCny += entry.opencodeCostCny;
       acc.opencodeOtherTokens += entry.opencodeOtherTokens;
       acc.opencodeOtherCostCny += entry.opencodeOtherCostCny;
+      acc.antigravityTokens += entry.antigravityTokens || 0;
+      acc.geminiWebTokens += entry.geminiWebTokens || 0;
       return acc;
     },
     {
@@ -526,11 +603,12 @@ async function getDailyReport(store, force = false, days = 371) {
       opencodeTokens: 0,
       opencodeCostCny: 0,
       opencodeOtherTokens: 0,
-      opencodeOtherCostCny: 0
+      opencodeOtherCostCny: 0,
+      antigravityTokens: 0,
+      geminiWebTokens: 0
     }
   );
 
-  const codexAccountList = Array.isArray(codexMeta.accountList) ? codexMeta.accountList : [];
   return {
     days: series.length,
     series,
@@ -585,21 +663,41 @@ async function saveCodexLifetime(store, cache, data) {
   }
 }
 
-async function refreshUsageReport(store, cache) {
-  const config = await store.load();
+async function refreshUsageReport(store, cache, config, claw, force) {
+  const accounting = goAccounting(claw, force);
   const codexAccounts = codexAccountsForUsage(config);
-  const deepseekOfficial = await getDeepseekPlatformData(store, config);
-  const [{ deepseekArchive, days }, lifetime, daily] = await Promise.all([
-    syncUsageArchive(store, deepseekOfficial?.daily),
+  const antigravityEnabled = (config.providers.antigravity || {}).enabled === true;
+  const geminiWebCfg = config.providers.geminiWeb || {};
+  const geminiWebEnabled = geminiWebCfg.enabled === true;
+  const [deepseekOfficial, antigravity, geminiWeb, byomBindings] = await Promise.all([
+    getDeepseekPlatformData(store, config),
+    antigravityEnabled ? collectAntigravityUsage() : Promise.resolve(null),
+    geminiWebEnabled ? collectGeminiWebUsage(store.dataDir, geminiWebCfg) : Promise.resolve(null),
+    readByomBindings(store.dataDir)
+  ]);
+  const [{ deepseekArchive, antigravityArchive, geminiWebArchive, days }, lifetime, daily] = await Promise.all([
+    syncUsageArchive(store, deepseekOfficial?.daily, antigravity?.daily, geminiWeb?.daily),
     readCodexLifetime(store),
     readCodexDailySnapshots(store)
   ]);
   const data = await collectUsage({
+    skipSessions: claw?.skipSessions,
+    goAccounting: accounting,
     codexAccounts,
     codexArchive: { lifetime, daily, days },
     deepseekOfficial,
     deepseekArchive,
-    opencodeSubscriptions: (config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || []
+    opencodeSubscriptions: (config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || [],
+    antigravityEnabled,
+    antigravity,
+    antigravityArchive: antigravityEnabled ? antigravityArchive : null,
+    geminiWebEnabled,
+    geminiWeb,
+    geminiWebArchive: geminiWebEnabled ? geminiWebArchive : null,
+    geminiWebPlan: geminiWebCfg.plan || 'pro',
+    geminiWebAccounts: geminiWebCfg,
+    dataDir: store.dataDir,
+    byomBindings
   });
   await saveCodexLifetime(store, lifetime, data);
   // 写失败时展示已经落盘的累计，但下一次普通刷新应立即重试。
@@ -611,29 +709,35 @@ async function refreshUsageReport(store, cache) {
 }
 
 async function getUsageReport(store, force = false) {
+  const config = await store.load();
+  const claw = await readClawGo(store.dataDir, config.providers.opencodeGo?.subscriptions, { force });
   let cache = usageCaches.get(store);
   if (!cache) {
     cache = { expiresAt: 0, data: null, pending: null };
     usageCaches.set(store, cache);
   }
   if (!force && cache.data && Date.now() < cache.expiresAt) {
-    return { ...cache.data, cached: true };
+    return addClawUsage({ ...cache.data, cached: true }, claw);
   }
-  if (cache.pending) return cache.pending;
-  cache.pending = refreshUsageReport(store, cache);
+  if (cache.pending) return addClawUsage(await cache.pending, claw);
+  cache.pending = refreshUsageReport(store, cache, config, claw, force);
   try {
-    return await cache.pending;
+    return addClawUsage(await cache.pending, claw);
   } finally {
     cache.pending = null;
   }
 }
 
+// 失败的 provider job 负缓存时长（force=true 或配置变更失效时清空）。成功结果不缓存，仍由快照 TTL 控制。
+const FAILED_JOB_TTL_MS = 5 * 60 * 1000;
+
 function cacheFor(store) {
   let cache = caches.get(store);
   if (!cache) {
-    cache = { snapshot: null, lastGood: new Map() };
+    cache = { snapshot: null, lastGood: new Map(), failures: new Map() };
     caches.set(store, cache);
   }
+  if (!cache.failures) cache.failures = new Map();
   return cache;
 }
 
@@ -647,7 +751,10 @@ function invalidateUsageCache(store) {
 
 export function invalidateSnapshot(store) {
   const cache = store ? caches.get(store) : null;
-  if (cache) cache.snapshot = null;
+  if (cache) {
+    cache.snapshot = null;
+    if (cache.failures) cache.failures.clear();
+  }
 }
 
 /** 订阅/令牌变更后，额度、Token 统计、每日统计三处缓存一起失效。 */
@@ -719,25 +826,73 @@ function summarizeDeepseekArchive(history) {
   return summary;
 }
 
+function summarizeAntigravityArchive(history) {
+  const summary = { tokens: 0, days: 0, firstDate: null, lastDate: null };
+  for (const [date, day] of Object.entries(history.days)) {
+    if (!day.antigravityTokens) continue;
+    summary.tokens += day.antigravityTokens;
+    summary.days += 1;
+    if (!summary.firstDate || date < summary.firstDate) summary.firstDate = date;
+    if (!summary.lastDate || date > summary.lastDate) summary.lastDate = date;
+  }
+  return summary;
+}
+
+function summarizeGeminiWebArchive(history) {
+  const summary = { tokens: 0, days: 0, firstDate: null, lastDate: null };
+  for (const [date, day] of Object.entries(history.days)) {
+    if (!day.geminiWebTokens) continue;
+    summary.tokens += day.geminiWebTokens;
+    summary.days += 1;
+    if (!summary.firstDate || date < summary.firstDate) summary.firstDate = date;
+    if (!summary.lastDate || date > summary.lastDate) summary.lastDate = date;
+  }
+  return summary;
+}
+
 // 顶部接口也存入刚获得的逐日数据，首次启动无需等待热力图或定时任务。
-async function syncUsageArchive(store, daily = []) {
+async function syncUsageArchive(store, daily = [], antigravityDaily = null, geminiWebDaily = null) {
   return lockDailyHistory(store, async () => {
     const { history } = await readHistory(store);
-    // 同一份归档供 Codex 精确按账号补数和 DeepSeek 滚动窗口累计共用。
+    // 同一份归档供 Codex 精确按账号补数、DeepSeek 滚动窗口累计、Antigravity 与 Gemini 网页端累计共用。
     const days = history.days;
     const previous = summarizeDeepseekArchive(history);
-    const rows = daily.map(({ date, tokens, costCny }) => ({
+    const prevAg = summarizeAntigravityArchive(history);
+    const prevGw = summarizeGeminiWebArchive(history);
+    const rows = (Array.isArray(daily) ? daily : []).map(({ date, tokens, costCny }) => ({
       date, deepseekTokens: tokens, deepseekCostCny: costCny
     }));
+    if (antigravityDaily instanceof Map) {
+      for (const [date, tokens] of antigravityDaily.entries()) {
+        if (date && Number(tokens) > 0) rows.push({ date, antigravityTokens: Number(tokens) });
+      }
+    }
+    if (geminiWebDaily instanceof Map) {
+      for (const [date, tokens] of geminiWebDaily.entries()) {
+        if (date && Number(tokens) > 0) rows.push({ date, geminiWebTokens: Number(tokens) });
+      }
+    }
     const change = mergeSeriesIntoHistory(history, rows);
-    if (!change.addedDays && !change.updatedDays) return { deepseekArchive: previous, days };
+    if (!change.addedDays && !change.updatedDays) {
+      return { deepseekArchive: previous, antigravityArchive: prevAg, geminiWebArchive: prevGw, days };
+    }
     try {
       await writeHistory(store, history);
     } catch {
-      return { days, deepseekArchive: { ...previous, warning: '本次 DeepSeek 用量未能写入存档，仍显示已保存的累计。' } };
+      return {
+        days,
+        deepseekArchive: { ...previous, warning: '本次 DeepSeek 用量未能写入存档，仍显示已保存的累计。' },
+        antigravityArchive: prevAg,
+        geminiWebArchive: prevGw
+      };
     }
     invalidateDailyCache(store);
-    return { deepseekArchive: summarizeDeepseekArchive(history), days };
+    return {
+      deepseekArchive: summarizeDeepseekArchive(history),
+      antigravityArchive: summarizeAntigravityArchive(history),
+      geminiWebArchive: summarizeGeminiWebArchive(history),
+      days
+    };
   });
 }
 
@@ -1035,6 +1190,30 @@ async function configForClient(store) {
   }
   // R2/P3-5：向 widget / 前端回退暴露脱敏后的 ui.theme（只含 preset/mode/accent/modules，无任何 secret）。
   sanitized.ui = { theme: sanitizeThemeForClient(currentThemeOf(config)) };
+  const agCfg = config.providers.antigravity || {};
+  const agInfo = await inspectAntigravitySources();
+  sanitized.providers.antigravity = {
+    enabled: agCfg.enabled === true,
+    accounts: (sanitized.providers.antigravity && sanitized.providers.antigravity.accounts) || [],
+    ...agInfo
+  };
+  const gwCfg = config.providers.geminiWeb || {};
+  const gwPlan = resolveGeminiWebPlan(gwCfg.plan);
+  const gwState = await readGeminiWebState(store.dataDir);
+  sanitized.providers.geminiWeb = {
+    enabled: gwCfg.enabled === true,
+    plan: gwPlan.id,
+    planName: gwPlan.name,
+    limits: resolveGeminiWebLimits(gwPlan.id, gwCfg.limits),
+    accounts: normalizeGeminiWebAccounts(gwCfg),
+    lastSyncAt: gwState.lastSyncAt,
+    lastSyncSource: gwState.lastSyncSource,
+    plans: Object.values(GEMINI_WEB_PLANS).map((item) => ({
+      id: item.id,
+      name: item.name,
+      limits: item.limits
+    }))
+  };
   return sanitized;
 }
 
@@ -1231,29 +1410,46 @@ function normalizeRelayInput(input, config) {
   };
 }
 
-async function describeJob(cache, { key, meta, run, confirmedInactiveMonth }) {
+async function describeJob(cache, { key, meta, run, confirmedInactiveMonth }, force = false) {
+  const failures = cache.failures;
+  const now = Date.now();
+  // confirmedInactiveMonth 的判定依赖自然月：跨月后不复用上月的 unsubscribed 负缓存（与快照跨月重建语义一致）。
+  const inactiveMonthChanged = Boolean(confirmedInactiveMonth) && confirmedInactiveMonth !== usageDay(now).slice(0, 7);
+  if (!force && failures) {
+    const hit = failures.get(key);
+    if (hit) {
+      if (hit.expiresAt > now && !inactiveMonthChanged) return hit.provider;
+      failures.delete(key);
+    }
+  }
   try {
     const provider = await run();
+    if (failures) failures.delete(key);
     cache.lastGood.set(key, provider);
     return provider;
   } catch (err) {
     const checkedAt = new Date();
+    let provider;
     if (err instanceof HttpError && err.status === 403 && confirmedInactiveMonth === usageDay(checkedAt.getTime()).slice(0, 7)) {
       cache.lastGood.delete(key);
-      return { ...meta, status: 'unsubscribed', confirmedInactiveMonth, checkedAt: checkedAt.toISOString() };
+      provider = { ...meta, status: 'unsubscribed', confirmedInactiveMonth, checkedAt: checkedAt.toISOString() };
+    } else {
+      const isUnconfigured = err instanceof UnconfiguredError;
+      const stale = cache.lastGood.get(key) || null;
+      const error = err instanceof HttpError || isUnconfigured ? err.message : '读取用量失败，请稍后重试。';
+      const keepStale = !isUnconfigured && stale;
+      provider = {
+        ...(keepStale ? stale : meta),
+        windows: keepStale && stale.windows ? stale.windows : [],
+        status: isUnconfigured ? 'unconfigured' : 'error',
+        error,
+        stale: Boolean(keepStale),
+        checkedAt: checkedAt.toISOString()
+      };
     }
-    const isUnconfigured = err instanceof UnconfiguredError;
-    const stale = cache.lastGood.get(key) || null;
-    const error = err instanceof HttpError || isUnconfigured ? err.message : '读取用量失败，请稍后重试。';
-    const keepStale = !isUnconfigured && stale;
-    return {
-      ...(keepStale ? stale : meta),
-      windows: keepStale && stale.windows ? stale.windows : [],
-      status: isUnconfigured ? 'unconfigured' : 'error',
-      error,
-      stale: Boolean(keepStale),
-      checkedAt: checkedAt.toISOString()
-    };
+    // 仅缓存失败结果：下一轮 TTL 到期重建时命中则跳过上游，force=true 时绕过并在 buildSnapshot 清空。
+    if (failures) failures.set(key, { provider, expiresAt: Date.now() + FAILED_JOB_TTL_MS });
+    return provider;
   }
 }
 
@@ -1268,7 +1464,7 @@ function goSubscriptions(goConfig) {
     : [{ id: 'default', name: 'OpenCode Go', provider: 'opencode-go', keyRef: null }];
 }
 
-export async function buildSnapshot(store, { force = false } = {}) {
+export async function buildSnapshot(store, { force = false, onGeminiWebQuota = null } = {}) {
   const cache = cacheFor(store);
   const config = await store.load();
   const ttlSeconds = Math.max(10, Number(config.refreshSeconds) || 60);
@@ -1277,6 +1473,8 @@ export async function buildSnapshot(store, { force = false } = {}) {
       usageDay(Date.parse(cache.snapshot.data.generatedAt)).slice(0, 7) === usageDay(now).slice(0, 7)) {
     return { ...cache.snapshot.data, cached: true };
   }
+  // 手动刷新（?refresh=1）清空失败负缓存，让刚修复的登录态/配置立即重试上游。
+  if (force) cache.failures.clear();
 
   const jobs = [];
   const codexHistory = config.providers.codex.enabled !== false ? await readCodexHistory(store) : { accounts: {} };
@@ -1408,6 +1606,45 @@ export async function buildSnapshot(store, { force = false } = {}) {
     });
   }
 
+  if ((config.providers.antigravity || {}).enabled === true) {
+    const agCfg = config.providers.antigravity || {};
+    jobs.push({
+      key: 'antigravity',
+      meta: { id: 'antigravity', name: 'Google Antigravity', kind: 'antigravity', windows: [] },
+      run: async () =>
+        fetchAntigravityUsage({
+          name: 'Google Antigravity',
+          configuredAccounts: Array.isArray(agCfg.accounts) ? agCfg.accounts : [],
+          fallbackPlan: config.providers.geminiWeb?.plan || 'pro'
+        })
+    });
+  }
+
+  if ((config.providers.geminiWeb || {}).enabled === true) {
+    const gwCfg = config.providers.geminiWeb || {};
+    jobs.push({
+      key: 'gemini-web',
+      meta: { id: 'gemini-web', name: 'Gemini 网页端', kind: 'gemini-web', windows: [] },
+      run: async () => {
+        const result = await fetchGeminiWebQuota({
+          dataDir: store.dataDir,
+          plan: gwCfg.plan || 'pro',
+          limits: gwCfg.limits || null,
+          accounts: Array.isArray(gwCfg.accounts) ? gwCfg.accounts : [],
+          name: 'Gemini 网页端'
+        });
+        if (typeof onGeminiWebQuota === 'function') {
+          try {
+            onGeminiWebQuota(store, gwCfg, result, force);
+          } catch {
+            /* 后台自动同步触发失败不影响 /api/quota 响应 */
+          }
+        }
+        return result;
+      }
+    });
+  }
+
   for (const relay of config.providers.relays) {
     jobs.push({
       key: relay.id,
@@ -1420,7 +1657,7 @@ export async function buildSnapshot(store, { force = false } = {}) {
     });
   }
 
-  const providers = await Promise.all(jobs.map((job) => describeJob(cache, job)));
+  const providers = await Promise.all(jobs.map((job) => describeJob(cache, job, force)));
   if (codexHistoryDirty) {
     await writeCodexHistory(store, codexHistory);
   }
@@ -1514,9 +1751,62 @@ async function serveStatic(req, res, urlPath) {
   res.end(content);
 }
 
-export async function createApp({ dataDir, env = process.env } = {}) {
+export async function createApp({
+  dataDir,
+  env = process.env,
+  fetchGeminiOfficialViaCdpImpl = fetchGeminiOfficialViaCdp,
+  enableAutoCdp = env.QUOTA_BOARD_DISABLE_ARCHIVER !== '1' && env.QUOTA_BOARD_DISABLE_CDP_AUTO !== '1'
+} = {}) {
   const store = createStore(dataDir);
   const goOfficialEstimates = createGoOfficialEstimateReader({ dataDir: store.dataDir });
+  const geminiCdpInFlight = new Map();
+  const cdpAutoCooldown = new Map();
+
+  function maybeAutoRefreshGeminiOfficial(targetStore, gwCfg, quotaResult, force) {
+    if (!enableAutoCdp || gwCfg?.autoCdpSync === false) return;
+    const accounts = Array.isArray(quotaResult?.accounts) ? quotaResult.accounts.slice(0, 3) : [];
+    if (!accounts.length) return;
+    const nowMs = Date.now();
+    const rawPort = gwCfg?.cdpPort;
+    const port =
+      Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? rawPort : 9223;
+    const staleAfterMs = force ? 2 * 60_000 : 10 * 60_000;
+
+    for (const acc of accounts) {
+      if (!acc || typeof acc !== 'object') continue;
+      const authIndex = Number.isInteger(acc.authIndex) && acc.authIndex >= 0 ? acc.authIndex : 0;
+      const accountId = typeof acc.id === 'string' && acc.id ? acc.id : 'default';
+      const flightKey = `${port}:${authIndex}`;
+      const observedMs = acc.official?.observedAt ? Date.parse(acc.official.observedAt) : NaN;
+      const needsRefresh = !Number.isFinite(observedMs) || nowMs - observedMs >= staleAfterMs;
+      if (!needsRefresh) continue;
+      if ((cdpAutoCooldown.get(flightKey) || 0) > nowMs) continue;
+      if (geminiCdpInFlight.has(flightKey)) continue;
+
+      const task = Promise.resolve()
+        .then(() => fetchGeminiOfficialViaCdpImpl({ port, authIndex }))
+        .then(async (res) => {
+          if (res?.ok && res.official) {
+            const saved = await saveGeminiOfficial(targetStore.dataDir, res.official, 'cdp', Date.now(), accountId);
+            if (saved) {
+              cdpAutoCooldown.delete(flightKey);
+              if (saved.updated) invalidateSnapshot(targetStore);
+              return res;
+            }
+          }
+          cdpAutoCooldown.set(flightKey, Date.now() + 10 * 60_000);
+          return res;
+        })
+        .catch(() => {
+          cdpAutoCooldown.set(flightKey, Date.now() + 10 * 60_000);
+          return { ok: false, reason: 'cdp_unavailable' };
+        })
+        .finally(() => {
+          geminiCdpInFlight.delete(flightKey);
+        });
+      geminiCdpInFlight.set(flightKey, task);
+    }
+  }
   await store.init();
   const initialConfig = await store.load();
   const port = Number(env.PORT || initialConfig.port || 8799);
@@ -1586,7 +1876,30 @@ export async function createApp({ dataDir, env = process.env } = {}) {
       }
       // P1-04：所有写请求先过来源/Content-Type 校验（Origin 同源、拒绝 text/plain 简单请求）。
       // P2：可选写令牌（env QUOTA_BOARD_WRITE_TOKEN）。
-      assertWriteRequestSafe(req, req.headers.host, writeToken);
+      // 特例：POST /api/gemini-web/sync 允许本机油猴脚本在携带匹配的 X-Gemini-Sync-Token 时从 gemini.google.com 上报。
+      let geminiSyncAuthed = false;
+      if (pathname === '/api/gemini-web/sync' && req.method === 'POST') {
+        const providedSync = String(req.headers['x-gemini-sync-token'] || '').trim();
+        const expectedSync = await store.getSecret('GEMINI_WEB_SYNC_TOKEN');
+        const originRaw = String(req.headers.origin || '').trim().toLowerCase();
+        const originAllowedForSync = !originRaw || originRaw === 'https://gemini.google.com';
+        if (
+          originAllowedForSync &&
+          providedSync &&
+          expectedSync &&
+          Buffer.byteLength(providedSync) === Buffer.byteLength(expectedSync) &&
+          timingSafeEqual(Buffer.from(providedSync), Buffer.from(expectedSync))
+        ) {
+          const contentType = String(req.headers['content-type'] || '').trim();
+          if (!JSON_CONTENT_TYPE_RE.test(contentType)) {
+            throw new HttpError(415, '写请求必须使用 Content-Type: application/json');
+          }
+          geminiSyncAuthed = true;
+        }
+      }
+      if (!geminiSyncAuthed) {
+        assertWriteRequestSafe(req, req.headers.host, writeToken);
+      }
       if (req.method === 'GET' && pathname.startsWith('/api/')) {
         assertSameOriginRequest(req, req.headers.host);
       }
@@ -1765,7 +2078,9 @@ export async function createApp({ dataDir, env = process.env } = {}) {
         // P2：同一时刻只重建一次快照，其余请求 await 同一个 Promise（16 路并发上游只打 1 次）。
         let inflight = quotaRefreshes.get(store);
         if (!inflight) {
-          inflight = buildSnapshot(store, { force }).finally(() => quotaRefreshes.delete(store));
+          inflight = buildSnapshot(store, { force, onGeminiWebQuota: maybeAutoRefreshGeminiOfficial }).finally(() =>
+            quotaRefreshes.delete(store)
+          );
           quotaRefreshes.set(store, inflight);
         }
         return jsonResponse(res, 200, await inflight);
@@ -1781,10 +2096,44 @@ export async function createApp({ dataDir, env = process.env } = {}) {
         const goConfig = config.providers.opencodeGo;
         const force = url.searchParams.get('refresh') === '1';
         const configured = goConfig.enabled === false ? [] : goSubscriptions(goConfig);
-        const [local, official] = await Promise.all([
-          opencodeModelUsageForSubscriptions(goConfig, { force }),
-          Promise.all(configured.map((subscription) => syncGoSubscription(subscription, { force })))
+        const readByom = async () => {
+          if (config.providers.antigravity?.enabled !== true) return null;
+          const byomBindings = await readByomBindings(store.dataDir);
+          const boundGo = resolveOpencodeByomSubscription(byomBindings, configured);
+          if (!boundGo) return null;
+          let routedGo = null;
+          let checkedCache = false;
+          if (!force) {
+            const cached = usageCaches.get(store);
+            if (cached?.data && Date.now() < cached.expiresAt) {
+              routedGo = cached.data.channels?.find((channel) => channel.id === 'opencode')?.byom || null;
+              checkedCache = true;
+            } else if (cached?.pending) {
+              try {
+                const pendingData = await cached.pending;
+                routedGo = pendingData?.channels?.find((channel) => channel.id === 'opencode')?.byom || null;
+                checkedCache = true;
+              } catch {
+                /* fallback to collectAntigravityUsage */
+              }
+            }
+          }
+          if (!checkedCache) routedGo = (await collectAntigravityUsage())?.byom?.opencode || null;
+          if (!routedGo?.requests || !routedGo?.tokens) return null;
+          return {
+            id: boundGo.id,
+            provider: boundGo.provider,
+            tokens: routedGo.tokens.total,
+            requests: routedGo.requests,
+            models: routedGo.models
+          };
+        };
+        const [claw, official, byom] = await Promise.all([
+          readClawGo(store.dataDir, configured, { force }),
+          Promise.all(configured.map((subscription) => syncGoSubscription(subscription, { force }))),
+          readByom()
         ]);
+        const local = await opencodeModelUsageForSubscriptions(goConfig, { force, claw, byom });
         const byId = new Map(configured.map((sub, index) => [sub.id, official[index]]));
         return jsonResponse(res, 200, {
           ...local,
@@ -2048,6 +2397,431 @@ export async function createApp({ dataDir, env = process.env } = {}) {
         return jsonResponse(res, 200, { ok: true });
       }
 
+      if (pathname === '/api/antigravity' && req.method === 'PUT') {
+        const body = await readBody(req);
+        if (typeof body.enabled !== 'boolean') {
+          throw new HttpError(400, 'enabled 必须是布尔值');
+        }
+        const current = await store.load();
+        current.providers.antigravity = {
+          ...(current.providers.antigravity || {}),
+          enabled: body.enabled
+        };
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        return jsonResponse(res, 200, { ok: true, enabled: body.enabled });
+      }
+
+      if (pathname === '/api/antigravity/accounts' && req.method === 'GET') {
+        const current = await store.load();
+        const accounts = Array.isArray(current.providers.antigravity?.accounts)
+          ? current.providers.antigravity.accounts
+          : [];
+        return jsonResponse(res, 200, { accounts });
+      }
+
+      if (pathname === '/api/antigravity/accounts' && req.method === 'POST') {
+        const body = await readBody(req);
+        const name = stringField(body.name, 60);
+        if (!name) throw new HttpError(400, '请填写账号名称（1–60 字）');
+        const emailRaw = body.email !== undefined && body.email !== null ? stringField(body.email, 160) : '';
+        if (emailRaw && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw)) {
+          throw new HttpError(400, '邮箱格式不正确');
+        }
+        const planRaw = body.plan !== undefined && body.plan !== null ? stringField(body.plan, 60) : '';
+        const current = await store.load();
+        const accounts = Array.isArray(current.providers.antigravity?.accounts)
+          ? [...current.providers.antigravity.accounts]
+          : [];
+        let id = 'ag-' + randomBytes(4).toString('hex');
+        while (accounts.some((item) => item.id === id)) {
+          id = 'ag-' + randomBytes(4).toString('hex');
+        }
+        const account = {
+          id,
+          name,
+          email: emailRaw || null,
+          plan: planRaw || null
+        };
+        accounts.push(account);
+        current.providers.antigravity = {
+          ...(current.providers.antigravity || { enabled: false }),
+          accounts
+        };
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        return jsonResponse(res, 201, { ok: true, id, account, accounts });
+      }
+
+      const agAccMatch = pathname.match(/^\/api\/antigravity\/accounts\/([^/]+)$/);
+      if (agAccMatch && req.method === 'PUT') {
+        const id = decodeURIComponent(agAccMatch[1]);
+        const body = await readBody(req);
+        const current = await store.load();
+        const accounts = Array.isArray(current.providers.antigravity?.accounts)
+          ? [...current.providers.antigravity.accounts]
+          : [];
+        const target = accounts.find((item) => item.id === id);
+        if (!target) return jsonResponse(res, 404, { error: '没有这个账号' });
+        if (body.name !== undefined) {
+          const name = stringField(body.name, 60);
+          if (!name) throw new HttpError(400, '请填写账号名称（1–60 字）');
+          target.name = name;
+        }
+        if (body.email !== undefined) {
+          const emailRaw = body.email === null ? '' : stringField(body.email, 160);
+          if (emailRaw && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw)) {
+            throw new HttpError(400, '邮箱格式不正确');
+          }
+          target.email = emailRaw || null;
+        }
+        if (body.plan !== undefined) {
+          const planRaw = body.plan === null ? '' : stringField(body.plan, 60);
+          target.plan = planRaw || null;
+        }
+        current.providers.antigravity = {
+          ...(current.providers.antigravity || { enabled: false }),
+          accounts
+        };
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        return jsonResponse(res, 200, { ok: true, account: target, accounts });
+      }
+
+      if (agAccMatch && req.method === 'DELETE') {
+        const id = decodeURIComponent(agAccMatch[1]);
+        const current = await store.load();
+        const accounts = Array.isArray(current.providers.antigravity?.accounts)
+          ? current.providers.antigravity.accounts
+          : [];
+        if (!accounts.some((item) => item.id === id)) {
+          return jsonResponse(res, 404, { error: '没有这个账号' });
+        }
+        const next = accounts.filter((item) => item.id !== id);
+        current.providers.antigravity = {
+          ...(current.providers.antigravity || { enabled: false }),
+          accounts: next
+        };
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        return jsonResponse(res, 200, { ok: true, accounts: next });
+      }
+
+      if (pathname === '/api/gemini-web' && req.method === 'PUT') {
+        const body = await readBody(req);
+        const current = await store.load();
+        const next = { ...(current.providers.geminiWeb || { enabled: false, plan: 'pro', limits: null, accounts: [] }) };
+        if (body.enabled !== undefined) {
+          if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled 必须是布尔值');
+          next.enabled = body.enabled;
+        }
+        if (body.plan !== undefined) {
+          const planKey = String(body.plan || '').trim().toLowerCase();
+          if (!GEMINI_WEB_PLANS[planKey]) {
+            throw new HttpError(400, 'plan 必须是：' + Object.keys(GEMINI_WEB_PLANS).join(' / '));
+          }
+          next.plan = planKey;
+        }
+        if (body.limits !== undefined) {
+          if (body.limits === null) {
+            next.limits = null;
+          } else if (typeof body.limits === 'object' && !Array.isArray(body.limits)) {
+            const custom = {};
+            for (const bucket of GEMINI_WEB_BUCKETS) {
+              if (body.limits[bucket] === undefined || body.limits[bucket] === null || body.limits[bucket] === '') continue;
+              const n = Math.floor(Number(body.limits[bucket]));
+              if (!Number.isFinite(n) || n <= 0 || n > 100000) {
+                throw new HttpError(400, `限额 ${bucket} 必须是 1–100000 的整数`);
+              }
+              custom[bucket] = n;
+            }
+            next.limits = Object.keys(custom).length ? custom : null;
+          } else {
+            throw new HttpError(400, 'limits 必须是对象或 null');
+          }
+        }
+        current.providers.geminiWeb = next;
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        return jsonResponse(res, 200, {
+          ok: true,
+          enabled: next.enabled,
+          plan: next.plan,
+          limits: resolveGeminiWebLimits(next.plan, next.limits)
+        });
+      }
+
+      if (pathname === '/api/gemini-web/accounts' && req.method === 'GET') {
+        const current = await store.load();
+        return jsonResponse(res, 200, { accounts: normalizeGeminiWebAccounts(current.providers.geminiWeb) });
+      }
+
+      if (pathname === '/api/gemini-web/accounts' && req.method === 'POST') {
+        const body = await readBody(req);
+        const name = stringField(body.name, 60);
+        if (!name) throw new HttpError(400, '请填写账号名称（1–60 字）');
+        const current = await store.load();
+        const gwCfg = { ...(current.providers.geminiWeb || { enabled: false, plan: 'pro', limits: null, accounts: [] }) };
+        const existingNormalized = normalizeGeminiWebAccounts(gwCfg);
+        const usedIndices = new Set(existingNormalized.map((item) => item.authIndex));
+        let authIndex;
+        if (body.authIndex === undefined || body.authIndex === null || body.authIndex === '') {
+          authIndex = 1;
+          while (usedIndices.has(authIndex) && authIndex <= 99) authIndex += 1;
+        } else {
+          authIndex = Number(body.authIndex);
+        }
+        if (!Number.isInteger(authIndex) || authIndex < 0 || authIndex > 99) {
+          throw new HttpError(400, 'authIndex 必须是 0–99 的整数');
+        }
+        if (usedIndices.has(authIndex)) {
+          return jsonResponse(res, 409, { error: `authIndex ${authIndex} 已被其他账号占用` });
+        }
+        const planKey = body.plan !== undefined ? String(body.plan || '').trim().toLowerCase() : 'pro';
+        if (!GEMINI_WEB_PLANS[planKey]) {
+          throw new HttpError(400, 'plan 必须是：' + Object.keys(GEMINI_WEB_PLANS).join(' / '));
+        }
+        let customLimits = null;
+        if (body.limits !== undefined && body.limits !== null) {
+          if (typeof body.limits !== 'object' || Array.isArray(body.limits)) {
+            throw new HttpError(400, 'limits 必须是对象或 null');
+          }
+          const custom = {};
+          for (const bucket of GEMINI_WEB_BUCKETS) {
+            if (body.limits[bucket] === undefined || body.limits[bucket] === null || body.limits[bucket] === '') continue;
+            const n = Math.floor(Number(body.limits[bucket]));
+            if (!Number.isFinite(n) || n <= 0 || n > 100000) {
+              throw new HttpError(400, `限额 ${bucket} 必须是 1–100000 的整数`);
+            }
+            custom[bucket] = n;
+          }
+          customLimits = Object.keys(custom).length ? custom : null;
+        }
+        const rawList = Array.isArray(gwCfg.accounts) ? [...gwCfg.accounts] : [];
+        let id = 'gw-' + randomBytes(4).toString('hex');
+        while (rawList.some((item) => item.id === id) || id === 'default') {
+          id = 'gw-' + randomBytes(4).toString('hex');
+        }
+        rawList.push({ id, name, authIndex, plan: planKey, limits: customLimits });
+        gwCfg.accounts = rawList;
+        current.providers.geminiWeb = gwCfg;
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        const accounts = normalizeGeminiWebAccounts(gwCfg);
+        const account = accounts.find((item) => item.id === id);
+        return jsonResponse(res, 201, { ok: true, id, account, accounts });
+      }
+
+      const gwAccMatch = pathname.match(/^\/api\/gemini-web\/accounts\/([^/]+)$/);
+      if (gwAccMatch && req.method === 'PUT') {
+        const id = decodeURIComponent(gwAccMatch[1]);
+        const body = await readBody(req);
+        const current = await store.load();
+        const gwCfg = { ...(current.providers.geminiWeb || { enabled: false, plan: 'pro', limits: null, accounts: [] }) };
+        const normalized = normalizeGeminiWebAccounts(gwCfg);
+        const existingNorm = normalized.find((item) => item.id === id);
+        if (!existingNorm) return jsonResponse(res, 404, { error: '没有这个账号' });
+        const rawList = Array.isArray(gwCfg.accounts) ? gwCfg.accounts.map((item) => ({ ...item })) : [];
+        let entry = rawList.find((item) => item.id === id);
+        if (!entry) {
+          if (id !== 'default') return jsonResponse(res, 404, { error: '没有这个账号' });
+          entry = {
+            id: 'default',
+            name: existingNorm.name,
+            authIndex: 0,
+            plan: gwCfg.plan || 'pro',
+            limits: gwCfg.limits || null
+          };
+          rawList.unshift(entry);
+        }
+        if (body.name !== undefined) {
+          const name = stringField(body.name, 60);
+          if (!name) throw new HttpError(400, '请填写账号名称（1–60 字）');
+          entry.name = name;
+        }
+        if (body.authIndex !== undefined) {
+          const nextIdx = Number(body.authIndex);
+          if (!Number.isInteger(nextIdx) || nextIdx < 0 || nextIdx > 99) {
+            throw new HttpError(400, 'authIndex 必须是 0–99 的整数');
+          }
+          if (id === 'default' && nextIdx !== 0) {
+            throw new HttpError(400, '主账号的 authIndex 必须为 0');
+          }
+          if (normalized.some((item) => item.id !== id && item.authIndex === nextIdx)) {
+            return jsonResponse(res, 409, { error: `authIndex ${nextIdx} 已被其他账号占用` });
+          }
+          entry.authIndex = nextIdx;
+        }
+        if (body.plan !== undefined) {
+          const planKey = String(body.plan || '').trim().toLowerCase();
+          if (!GEMINI_WEB_PLANS[planKey]) {
+            throw new HttpError(400, 'plan 必须是：' + Object.keys(GEMINI_WEB_PLANS).join(' / '));
+          }
+          entry.plan = planKey;
+          if (id === 'default') gwCfg.plan = planKey;
+        }
+        if (body.limits !== undefined) {
+          if (body.limits === null) {
+            entry.limits = null;
+            if (id === 'default') gwCfg.limits = null;
+          } else if (typeof body.limits === 'object' && !Array.isArray(body.limits)) {
+            const custom = {};
+            for (const bucket of GEMINI_WEB_BUCKETS) {
+              if (body.limits[bucket] === undefined || body.limits[bucket] === null || body.limits[bucket] === '') continue;
+              const n = Math.floor(Number(body.limits[bucket]));
+              if (!Number.isFinite(n) || n <= 0 || n > 100000) {
+                throw new HttpError(400, `限额 ${bucket} 必须是 1–100000 的整数`);
+              }
+              custom[bucket] = n;
+            }
+            entry.limits = Object.keys(custom).length ? custom : null;
+            if (id === 'default') gwCfg.limits = entry.limits;
+          } else {
+            throw new HttpError(400, 'limits 必须是对象或 null');
+          }
+        }
+        gwCfg.accounts = rawList;
+        current.providers.geminiWeb = gwCfg;
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        const accounts = normalizeGeminiWebAccounts(gwCfg);
+        return jsonResponse(res, 200, { ok: true, account: accounts.find((item) => item.id === id), accounts });
+      }
+
+      if (gwAccMatch && req.method === 'DELETE') {
+        const id = decodeURIComponent(gwAccMatch[1]);
+        if (id === 'default') throw new HttpError(400, '主账号不可删除');
+        const current = await store.load();
+        const gwCfg = { ...(current.providers.geminiWeb || { enabled: false, plan: 'pro', limits: null, accounts: [] }) };
+        const rawList = Array.isArray(gwCfg.accounts) ? gwCfg.accounts : [];
+        if (!rawList.some((item) => item.id === id)) {
+          return jsonResponse(res, 404, { error: '没有这个账号' });
+        }
+        gwCfg.accounts = rawList.filter((item) => item.id !== id);
+        current.providers.geminiWeb = gwCfg;
+        await store.saveConfig(current);
+        invalidateAllCaches(store);
+        return jsonResponse(res, 200, { ok: true, accounts: normalizeGeminiWebAccounts(gwCfg) });
+      }
+
+      if (pathname === '/api/gemini-web/sync' && req.method === 'POST') {
+        const body = await readBody(req);
+        const current = await store.load();
+        if (current.providers.geminiWeb?.enabled !== true) throw new HttpError(409, '请先启用 Gemini 网页端');
+        const targetAccountId = resolveGeminiWebAccountId(current.providers.geminiWeb, body);
+        if (!targetAccountId) throw new HttpError(400, '请核对 Gemini 网页端账号及其索引');
+        if (Object.hasOwn(body, 'official')) {
+          const allowedOfficialKeys = new Set(['official', 'accountId', 'authIndex']);
+          if (Object.keys(body).some((k) => !allowedOfficialKeys.has(k))) {
+            throw new HttpError(400, '官网余量与本地记账请分别提交');
+          }
+          const result = await saveGeminiOfficial(
+            store.dataDir,
+            body.official,
+            geminiSyncAuthed ? 'userscript' : 'paste',
+            Date.now(),
+            targetAccountId
+          );
+          if (!result) throw new HttpError(400, '官网窗口无效或已过期，请刷新用量页');
+          if (result.updated) invalidateSnapshot(store);
+          return jsonResponse(res, 200, { ok: true, ...result });
+        }
+        const mode = ['delta', 'set', 'reset'].includes(body.mode) ? body.mode : 'delta';
+        const source = geminiSyncAuthed ? 'userscript' : body.source === 'userscript' ? 'userscript' : 'manual';
+        const result = await recordGeminiWebUsage(store.dataDir, {
+          accountId: targetAccountId,
+          date: typeof body.date === 'string' ? body.date : null,
+          prompts: body.prompts ?? 0,
+          deepResearch: body.deepResearch ?? 0,
+          images: body.images ?? 0,
+          tokens: body.tokens ?? 0,
+          mode,
+          source,
+          eventId: typeof body.eventId === 'string' ? body.eventId : null
+        });
+        if (!result.duplicate && result.day.tokens > 0) {
+          const aggregated = await collectGeminiWebUsage(store.dataDir, current.providers.geminiWeb);
+          const dayTotal = aggregated.daily.get(result.date) || result.day.tokens;
+          await syncUsageArchive(store, [], null, new Map([[result.date, dayTotal]]));
+        }
+        invalidateAllCaches(store);
+        return jsonResponse(res, 200, {
+          ok: true,
+          accountId: result.accountId,
+          date: result.date,
+          duplicate: result.duplicate,
+          day: result.day
+        });
+      }
+
+      if (pathname === '/api/gemini-web/sync-cdp' && req.method === 'POST') {
+        const body = await readBody(req);
+        const current = await store.load();
+        if (current.providers.geminiWeb?.enabled !== true) {
+          throw new HttpError(409, '请先启用 Gemini 网页端');
+        }
+        const portRaw = body.port === undefined || body.port === null || body.port === '' ? 9223 : Number(body.port);
+        if (!Number.isInteger(portRaw) || portRaw < 1024 || portRaw > 65535) {
+          throw new HttpError(400, 'CDP 端口必须是 1024–65535 的整数');
+        }
+        const accounts = normalizeGeminiWebAccounts(current.providers.geminiWeb);
+        const targetAccountId = resolveGeminiWebAccountId(current.providers.geminiWeb, body);
+        const targetAccount = accounts.find((a) => a.id === targetAccountId);
+        if (!targetAccount) throw new HttpError(400, '请核对 Gemini 网页端账号及其索引');
+        const authIndex = Number.isInteger(targetAccount.authIndex) ? targetAccount.authIndex : 0;
+        const flightKey = `${portRaw}:${authIndex}`;
+        let task = geminiCdpInFlight.get(flightKey);
+        if (!task) {
+          task = Promise.resolve()
+            .then(() => fetchGeminiOfficialViaCdpImpl({ port: portRaw, authIndex }))
+            .finally(() => {
+              geminiCdpInFlight.delete(flightKey);
+            });
+          geminiCdpInFlight.set(flightKey, task);
+        }
+        const cdpResult = await task;
+        if (!cdpResult?.ok) {
+          return jsonResponse(res, 200, {
+            ok: false,
+            reason: typeof cdpResult?.reason === 'string' ? cdpResult.reason : 'cdp_unavailable',
+            error: typeof cdpResult?.error === 'string' ? cdpResult.error : '无法连接本机 Edge 调试端口',
+            accountId: targetAccount.id
+          });
+        }
+        const saved = await saveGeminiOfficial(store.dataDir, cdpResult.official, 'cdp', Date.now(), targetAccount.id);
+        if (!saved) {
+          return jsonResponse(res, 200, {
+            ok: false,
+            reason: 'parse_empty',
+            error: '官网窗口无效或已过期',
+            accountId: targetAccount.id
+          });
+        }
+        cdpAutoCooldown.delete(flightKey);
+        if (saved.updated) invalidateSnapshot(store);
+        return jsonResponse(res, 200, {
+          ok: true,
+          accountId: targetAccount.id,
+          updated: saved.updated,
+          official: saved.official
+        });
+      }
+
+      if (pathname === '/api/gemini-web/userscript.user.js' && req.method === 'GET') {
+        const token = await ensureGeminiWebSyncToken(store);
+        const script = buildGeminiWebUserscript({ port: boundPort, syncToken: token });
+        res.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="quota-board-gemini-web.user.js"',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+          'Referrer-Policy': 'no-referrer'
+        });
+        res.end(script);
+        return;
+      }
+
       if (pathname.startsWith('/api/')) {
         // P2/P3：已知路由 + 错误方法 → 405 + Allow；未知路径仍是 404。
         const allow = allowedMethodsFor(pathname);
@@ -2106,8 +2880,13 @@ export async function createApp({ dataDir, env = process.env } = {}) {
   return { server, store, port };
 }
 
-export async function startServer({ dataDir, env = process.env } = {}) {
-  const app = await createApp({ dataDir, env });
+export async function startServer({
+  dataDir,
+  env = process.env,
+  fetchGeminiOfficialViaCdpImpl = fetchGeminiOfficialViaCdp,
+  enableAutoCdp = env.QUOTA_BOARD_DISABLE_ARCHIVER !== '1' && env.QUOTA_BOARD_DISABLE_CDP_AUTO !== '1'
+} = {}) {
+  const app = await createApp({ dataDir, env, fetchGeminiOfficialViaCdpImpl, enableAutoCdp });
   await new Promise((resolve, reject) => {
     app.server.once('error', reject);
     app.server.listen(app.port, '127.0.0.1', resolve);

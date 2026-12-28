@@ -138,6 +138,10 @@ body::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 9
   background: var(--mod, var(--accent));
   opacity: .9;
 }
+[data-module="antigravity"] { --mod: #2563eb; }
+:root[data-mode="dark"] [data-module="antigravity"] { --mod: #7baaf7; }
+[data-module="geminiWeb"] { --mod: #7c3aed; }
+:root[data-mode="dark"] [data-module="geminiWeb"] { --mod: #c084fc; }
 .w-card.warn::before { background: var(--ochre); }
 .w-card.danger::before { background: var(--brick); }
 .w-card.danger { border-color: color-mix(in srgb, var(--brick) 42%, var(--line)); }
@@ -188,6 +192,52 @@ body::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 9
 .w-mini i { display: block; height: 100%; border-radius: 999px; background: var(--mod, var(--accent)); opacity: .75; }
 .w-mini i.warn { background: var(--ochre); }
 .w-mini i.danger { background: var(--brick); }
+
+.w-ag-pools { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.w-ag-pool {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.w-ag-pool-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
+  flex-wrap: wrap; min-width: 0;
+}
+.w-ag-pool-name {
+  font-size: 10.5px; font-weight: 700; color: var(--ink);
+  min-width: 0; overflow-wrap: anywhere;
+}
+.w-ag-pool-reset {
+  font-size: 9px; color: var(--muted); margin-left: auto;
+  text-align: right; white-space: normal;
+}
+.w-ag-buckets { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.w-ag-bucket {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: 9.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.w-ag-bucket-label { flex: 0 0 auto; min-width: 18px; color: var(--muted); }
+.w-ag-bucket .w-mini { flex: 1 1 48px; height: 4px; order: 0; margin-top: 0; }
+.w-ag-bucket-pct {
+  flex: 0 0 auto; min-width: 28px; text-align: right;
+  font-weight: 700; color: var(--ink-soft);
+}
+.w-ag-bucket-pct.warn { color: var(--ochre); }
+.w-ag-bucket-pct.danger { color: var(--brick); }
+.w-gw-official .w-ag-pool {
+  border-color: color-mix(in srgb, var(--mod-gemini, #7c3aed) 24%, var(--line));
+}
+.w-gw-ledger-summary {
+  padding-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.w-gw-ledger-summary b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
 
 .w-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .w-chip {

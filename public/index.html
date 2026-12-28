@@ -38,17 +38,62 @@
       <a href="#total"><i data-lucide="bar-chart-3" aria-hidden="true"></i>用量趋势</a>
       <a href="#manage"><i data-lucide="sliders-horizontal" aria-hidden="true"></i>管理</a>
     </nav>
-    <section id="go-glance" class="go-glance" aria-label="OpenCode Go 剩余额度" hidden>
-      <div class="go-glance-title">
-        <strong><span class="opencode-mark" aria-hidden="true"></span>OpenCode Go</strong>
-        <span>剩余额度</span>
+    <div class="sidebar-pools" aria-label="全部额度池速览">
+      <section id="go-glance" class="go-glance sidebar-pool-group" aria-label="OpenCode Go 剩余额度" hidden>
+        <div class="go-glance-title">
+          <strong><span class="opencode-mark" aria-hidden="true"></span>OpenCode Go</strong>
+          <span>剩余额度</span>
+        </div>
+        <div class="go-glance-grid go-glance-labels" aria-hidden="true">
+          <span>订阅</span><span>5 小时</span><span>每周</span><span>每月</span>
+        </div>
+        <div id="go-glance-rows"></div>
+      </section>
+      <section id="ag-glance" class="go-glance sidebar-pool-group" aria-label="Antigravity 剩余额度" hidden>
+        <div class="go-glance-title">
+          <strong><i class="google-emblem ag-icon" aria-hidden="true"></i>Antigravity<span id="ag-glance-count" class="sidebar-pool-count" hidden></span></strong>
+          <span>剩余额度</span>
+        </div>
+        <div class="go-glance-grid go-glance-labels" aria-hidden="true">
+          <span>算力池</span><span>5 小时</span><span>7 天</span>
+        </div>
+        <div id="ag-glance-rows"></div>
+      </section>
+      <section id="gw-glance" class="go-glance sidebar-pool-group" aria-label="Gemini 网页端官网剩余额度" hidden>
+        <div class="go-glance-title">
+          <strong><i class="google-emblem" aria-hidden="true"></i>Gemini<span id="gw-glance-count" class="sidebar-pool-count" hidden></span></strong>
+          <span>官网剩余</span>
+        </div>
+        <div class="go-glance-grid go-glance-labels" aria-hidden="true">
+          <span>网页端</span><span>5 小时</span><span>每周</span>
+        </div>
+        <div id="gw-glance-rows"></div>
+      </section>
+      <section id="codex-glance" class="go-glance sidebar-pool-group" aria-label="Codex 剩余额度" hidden>
+        <div class="go-glance-title">
+          <strong><i class="openai-mark" aria-hidden="true"></i>Codex<span id="codex-glance-count" class="sidebar-pool-count" hidden></span></strong>
+          <span>剩余额度</span>
+        </div>
+        <div id="codex-glance-labels" class="go-glance-grid go-glance-labels" aria-hidden="true">
+          <span>账号</span><span>5 小时</span><span>每周</span>
+        </div>
+        <div id="codex-glance-rows"></div>
+      </section>
+      <section id="other-glance" class="go-glance sidebar-pool-group" aria-label="DeepSeek 与中转站余额" hidden>
+        <div class="go-glance-title">
+          <strong><i class="deepseek-mark" aria-hidden="true"></i>DeepSeek / 中转</strong>
+          <span>余额</span>
+        </div>
+        <div id="other-glance-rows"></div>
+      </section>
+    </div>
+    <div class="sidebar-footer">
+      <div class="sidebar-local"><i data-lucide="shield-check" aria-hidden="true"></i>本机运行</div>
+      <div class="sidebar-foot-actions">
+        <a class="sidebar-foot-btn" href="/widget.html" target="_blank" rel="noopener noreferrer" title="打开独立额度小窗" aria-label="打开独立额度小窗"><i data-lucide="picture-in-picture-2" aria-hidden="true"></i></a>
+        <button type="button" id="sidebar-theme-toggle" class="sidebar-foot-btn" title="切换浅色 / 深色" aria-label="切换浅色或深色模式"><i data-lucide="moon" aria-hidden="true"></i></button>
       </div>
-      <div class="go-glance-grid go-glance-labels" aria-hidden="true">
-        <span>订阅</span><span>5 小时</span><span>每周</span><span>每月</span>
-      </div>
-      <div id="go-glance-rows"></div>
-    </section>
-    <div class="sidebar-local"><i data-lucide="shield-check" aria-hidden="true"></i>本机运行</div>
+    </div>
   </aside>
   <header class="topbar">
     <div class="brand">
@@ -247,7 +292,7 @@
         </details>
 
         <details id="codex-panel" class="panel">
-          <summary><i data-lucide="user-round"></i>Codex 账户</summary>
+          <summary><i class="openai-mark" aria-hidden="true"></i>Codex 账户</summary>
           <div id="codex-list" class="account-list">加载中…</div>
           <div class="device-login" id="device-login">
             <div class="device-login-head">
@@ -323,7 +368,7 @@
         </details>
 
         <details id="deepseek-platform-panel" class="panel">
-          <summary><i data-lucide="database"></i>DeepSeek 平台登录态（消费 / 余额）</summary>
+          <summary><i class="deepseek-mark" aria-hidden="true"></i>DeepSeek 平台登录态（消费 / 余额）</summary>
           <form id="deepseek-platform-form" autocomplete="off">
             <label>平台 userToken
               <input name="token" type="password" placeholder="登录 platform.deepseek.com 后从 localStorage 复制 userToken">
@@ -337,6 +382,150 @@
           </form>
         </details>
 
+        <details id="antigravity-panel" class="panel">
+          <summary><i data-lucide="cpu"></i>Google Antigravity（客户端）</summary>
+          <div id="antigravity-status" class="account-list">检测本机数据源…</div>
+          <div class="form-actions">
+            <button class="btn primary" type="button" id="antigravity-toggle">启用 Google Antigravity</button>
+            <span id="antigravity-result" class="form-result"></span>
+          </div>
+          <div class="source-subblock">
+            <h4 class="source-subtitle">Antigravity 用户池</h4>
+            <div id="antigravity-accounts" class="account-list"></div>
+            <form id="antigravity-account-form" autocomplete="off">
+              <div class="grid3">
+                <label>账号名称
+                  <input name="name" required maxlength="40" placeholder="例如：主号 / 工作号">
+                </label>
+                <label>邮箱（选填，用于匹配采样）
+                  <input name="email" type="email" maxlength="120" placeholder="user@example.com">
+                </label>
+                <label>订阅套餐
+                  <select name="plan">
+                    <option value="Google AI Pro">Google AI Pro</option>
+                    <option value="Google AI Ultra">Google AI Ultra</option>
+                    <option value="Google AI Free">Google AI Free</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-actions">
+                <button class="btn" type="submit">添加反重力账号</button>
+                <span id="antigravity-account-result" class="form-result"></span>
+              </div>
+            </form>
+          </div>
+          <p class="hint"><strong>桌面客户端口径（星轨蓝标识）</strong>：纯本地只读，优先调用官方 <code>agy usage --json</code>，未安装时自动读取本机客户端额度采样（Gemini 与 Claude / GPT 池 5 小时 / 7 天双窗口）以及本地 SQLite 会话库统计 Token，与网页端 Gemini 独立区分。</p>
+        </details>
+
+        <details id="gemini-web-panel" class="panel">
+          <summary><i data-lucide="sparkles"></i>Gemini 网页端（gemini.google.com）</summary>
+          <div id="gemini-web-status" class="account-list">读取网页端追踪状态…</div>
+          <div class="source-subblock">
+            <h4 class="source-subtitle">Gemini 网页端用户池</h4>
+            <div id="gemini-web-accounts" class="account-list"></div>
+            <form id="gemini-web-account-form" autocomplete="off">
+              <div class="grid3">
+                <label>账号名称
+                  <input name="name" required maxlength="40" placeholder="例如：备用号 / 工作号">
+                </label>
+                <label>Google 账号索引（/u/&lt;N&gt;/）
+                  <input name="authIndex" type="number" min="0" max="10" value="1" required>
+                </label>
+                <label>订阅套餐
+                  <select name="plan">
+                    <option value="pro">Google AI Pro</option>
+                    <option value="ultra">Google AI Ultra</option>
+                    <option value="free">Gemini Free</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-actions">
+                <button class="btn" type="submit">添加网页端账号</button>
+                <span id="gemini-web-account-result" class="form-result"></span>
+              </div>
+            </form>
+          </div>
+          <section class="gw-sync-panel" aria-labelledby="gw-sync-title">
+            <div class="gw-heading">
+              <h4 id="gw-sync-title">官网用量同步</h4>
+              <span class="muted" id="gw-sync-state" role="status">等待用量页</span>
+            </div>
+            <p class="hint">在使用 Gemini 的浏览器中，用 Tampermonkey 或 Violentmonkey 安装或更新到 2.1 多账号版脚本，支持 <code>/u/0/</code>、<code>/u/1/</code> 等多 Google 账号自动区分同步。打开并保留对应账号的官网用量页，专用标签页会在后台每 5 分钟刷新一次。</p>
+            <div class="form-actions">
+              <button class="btn" type="button" id="gemini-web-download-script">下载双重同步脚本（v2.1）</button>
+              <button class="btn ghost" type="button" id="gemini-web-copy-script">复制脚本代码</button>
+              <a class="btn ghost" id="gw-usage-link" href="https://gemini.google.com/usage#quotamind" target="_blank" rel="noopener noreferrer">打开官网用量页 ↗</a>
+            </div>
+            <span id="gw-script-result" class="form-result" role="status"></span>
+            <p class="hint">脚本按 URL 中的 <code>/u/&lt;N&gt;/</code> 索引对应本机用户池账号，只向本机推送两个窗口的数值、重置时间、次数和估算 Token。请勿分享含本机同步令牌的脚本。官网数据超过 30 分钟或到达重置时间后会标为待更新。</p>
+            <details class="gw-paste">
+              <summary>未安装脚本？粘贴官网用量</summary>
+              <p class="hint">复制官网的“当前用量”和“每周限额”两行，包含百分比及重置时间。只在此页解析，按粘贴时间保存一次快照。</p>
+              <label class="gw-inline-select">目标账号
+                <select id="gw-paste-account"></select>
+              </label>
+              <textarea id="gw-paste-input" rows="3" aria-label="官网用量文字" placeholder="当前用量 已使用 25%&#10;每周限额 已使用 10%" autocomplete="off" spellcheck="false"></textarea>
+              <div class="form-actions">
+                <button class="btn" type="button" id="gw-paste-save" disabled>保存官网快照</button>
+                <span id="gw-paste-result" class="form-result" role="status"></span>
+              </div>
+            </details>
+          </section>
+          <form id="gemini-web-config-form" autocomplete="off">
+            <div class="grid2">
+              <label>订阅套餐（参考限额）
+                <select name="plan" id="gemini-web-plan">
+                  <option value="pro">Google AI Pro（原 Gemini Advanced）</option>
+                  <option value="ultra">Google AI Ultra</option>
+                  <option value="free">Gemini 免费版（Free）</option>
+                </select>
+              </label>
+              <label>Pro / Thinking 每日参考上限（次）
+                <input name="promptsLimit" type="number" min="1" max="100000" placeholder="随套餐默认">
+              </label>
+            </div>
+            <div class="grid2">
+              <label>Deep Research 参考上限（次）
+                <input name="deepResearchLimit" type="number" min="1" max="100000" placeholder="随套餐默认">
+              </label>
+              <label>图像生成每日参考上限（次）
+                <input name="imagesLimit" type="number" min="1" max="100000" placeholder="随套餐默认">
+              </label>
+            </div>
+            <div class="form-actions">
+              <button class="btn primary" type="submit">保存套餐与限额</button>
+              <button class="btn" type="button" id="gemini-web-toggle">启用 Gemini 网页端</button>
+              <span id="gemini-web-result" class="form-result"></span>
+            </div>
+          </form>
+          <form id="gemini-web-log-form" autocomplete="off">
+            <label class="gw-inline-select">记入账号
+              <select name="accountId" id="gemini-web-log-account"></select>
+            </label>
+            <div class="grid2">
+              <label>补记对话次数（+次）
+                <input name="prompts" type="number" min="0" max="10000" value="0">
+              </label>
+              <label>补记估算 Token（+tokens）
+                <input name="tokens" type="number" min="0" max="1000000000" value="0">
+              </label>
+            </div>
+            <div class="grid2">
+              <label>补记 Deep Research（+次）
+                <input name="deepResearch" type="number" min="0" max="10000" value="0">
+              </label>
+              <label>补记图像生成（+次）
+                <input name="images" type="number" min="0" max="10000" value="0">
+              </label>
+            </div>
+            <div class="form-actions">
+              <button class="btn" type="submit">记入今日</button>
+              <span id="gemini-web-log-result" class="form-result"></span>
+            </div>
+          </form>
+          <p class="hint">本机记账按可见文字估算 Token，次数上限可自定。手动补记或重置今日只影响对应账号的本机记录，官网余量单独更新。</p>
+        </details>
+
       </section>
 
       <section id="import-panel" class="panel dashboard-settings" aria-label="历史导入" data-management-view hidden>
@@ -348,6 +537,8 @@
                   <option value="codex">Codex</option>
                   <option value="opencode">OpenCode Go</option>
                   <option value="opencodeOther">OpenCode 其它路由</option>
+                  <option value="antigravity">Google Antigravity（客户端）</option>
+                  <option value="geminiWeb">Gemini 网页端</option>
                 </select>
               </label>
               <label>选择文件（可选，.csv / .json）
@@ -518,7 +709,7 @@
           <h2 id="help-sources-title">添加和管理来源</h2>
           <ul class="help">
             <li><a class="inline-link" href="#codex-panel">Codex 账户</a>默认读取本机 Codex 的登录状态。要同时查看多个账号，可用设备码登录新增账号，或添加其它登录文件。</li>
-            <li><a class="inline-link" href="#go-panel">OpenCode Go 订阅</a>可逐条添加，每条使用自己的 Go API Key 和 DSH 路由 ID。账户额度卡显示 5 小时、每周和每月的额度。</li>
+            <li><a class="inline-link" href="#go-panel">OpenCode Go 订阅</a>可逐条添加，每条使用自己的 Go API Key 和 DSH 路由 ID。账户额度卡显示 5 小时、每周和每月的额度。接入 Claw 后，账户的本机累计包含已核实的 Claw 用量。输入、缓存和输出各计一次，官网跨设备累计单独显示。共用路由或缺少回执的请求不分摊到账号。</li>
             <li>每张订阅额度卡的「官网累计 Token（跨设备）」按各自工作区同步官网记录，首次最多回溯 90 天。展开卡片下方的「官网模型 Token 明细」，可查看各模型的输入、输出、缓存 Token 和占比。面板服务运行时会继续归档。</li>
             <li>有官网用量明细时，每条 Go 订阅按自己的续订账期显示预计扣减最多的三个模型。百分比以该订阅<strong>本期月总额度</strong>为分母，卡片标为「估算」。同步成功时显示「官网自动更新」，也可从对应订阅卡导入该工作区的官网用量 CSV。</li>
             <li><a class="inline-link" href="#deepseek-platform-panel">DeepSeek 平台登录态</a>保存后可查看官方余额、累计消费和近期用量。</li>
@@ -557,9 +748,9 @@
           <h2 id="ob-title-1">选择要配置的来源</h2>
           <p class="ob-lead">可选一个来源，点「开始使用」后会打开「管理 → 来源设置」中的对应项目。</p>
           <div class="ob-source-grid" aria-label="选择要配置的平台">
-            <button type="button" class="ob-source" data-ob-panel="codex-panel" aria-pressed="false"><span class="ob-source-icon codex">C</span><span><b>Codex</b><small>查看套餐和账号额度</small></span><span class="ob-source-arrow">↗</span></button>
+            <button type="button" class="ob-source" data-ob-panel="codex-panel" aria-pressed="false"><span class="ob-source-icon codex"><i class="openai-mark" aria-hidden="true"></i></span><span><b>Codex</b><small>查看套餐和账号额度</small></span><span class="ob-source-arrow">↗</span></button>
             <button type="button" class="ob-source" data-ob-panel="go-panel" aria-pressed="false"><span class="ob-source-icon go"><span class="opencode-mark" aria-hidden="true"></span></span><span><b>OpenCode Go</b><small>按订阅查看额度和模型用量</small></span><span class="ob-source-arrow">↗</span></button>
-            <button type="button" class="ob-source" data-ob-panel="deepseek-platform-panel" aria-pressed="false"><span class="ob-source-icon ds">D</span><span><b>DeepSeek</b><small>查看官方余额和用量</small></span><span class="ob-source-arrow">↗</span></button>
+            <button type="button" class="ob-source" data-ob-panel="deepseek-platform-panel" aria-pressed="false"><span class="ob-source-icon ds"><i class="deepseek-mark" aria-hidden="true"></i></span><span><b>DeepSeek</b><small>查看官方余额和用量</small></span><span class="ob-source-arrow">↗</span></button>
             <button type="button" class="ob-source" data-ob-panel="add-panel" aria-pressed="false"><span class="ob-source-icon relay">＋</span><span><b>中转站</b><small>添加站点与令牌</small></span><span class="ob-source-arrow">↗</span></button>
           </div>
         </section>
@@ -651,4 +842,3 @@
   <script src="/app.js" type="module"></script>
 </body>
 </html>
-

@@ -3,7 +3,7 @@
   "version": "1.9.2",
   "private": true,
   "type": "module",
-  "description": "额度一念：本地查看中转站、Codex、OpenCode Go 和 DeepSeek 的额度与用量",
+  "description": "额度一念在本机汇总 Codex、OpenCode Go、DeepSeek、Google Antigravity、Gemini 网页版和中转站的额度与用量",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test"
@@ -17,6 +17,8 @@
     "codex",
     "opencode",
     "deepseek",
+    "antigravity",
+    "gemini",
     "dashboard",
     "local-first"
   ]

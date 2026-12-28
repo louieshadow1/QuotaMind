@@ -4,11 +4,13 @@ $ErrorActionPreference = 'Stop'
 # Match the release builder. An installer may only change files that it owns.
 $appFiles = @(
   'server.mjs', 'start.ps1', 'package.json', 'LICENSE', 'SECURITY.md',
-  'lib/adapters.mjs', 'lib/codex-device-login.mjs', 'lib/codex-oauth.mjs', 'lib/codex.mjs',
-  'lib/config.mjs', 'lib/daily-history.mjs', 'lib/file-lock.mjs', 'lib/go-official-estimate.mjs',
+  'lib/adapters.mjs', 'lib/antigravity-routes.mjs', 'lib/antigravity.mjs',
+  'lib/byom-bindings.mjs', 'lib/claw-go.mjs', 'lib/codex-device-login.mjs', 'lib/codex-oauth.mjs', 'lib/codex.mjs',
+  'lib/config.mjs', 'lib/daily-history.mjs', 'lib/file-lock.mjs',
+  'lib/gemini-cdp.mjs', 'lib/gemini-official.mjs', 'lib/gemini-web.mjs', 'lib/go-official-estimate.mjs',
   'lib/go-official-tokens.mjs', 'lib/opencode-key.mjs', 'lib/proxy.mjs',
   'lib/opencode-model-service.mjs', 'lib/opencode-model-usage.mjs', 'lib/plan.mjs', 'lib/theme.mjs', 'lib/usage.mjs',
-  'public/app.js', 'public/go-model-limits.json', 'public/go-quota-estimate.js',
+  'public/app.js', 'public/gemini-quota.js', 'public/go-model-limits.json', 'public/go-quota-estimate.js',
   'public/icon.ico', 'public/index.html', 'public/style.css', 'public/theme-boot.js',
   'public/widget.css', 'public/widget.html', 'public/widget.js',
   'public/vendor/echarts.min.js', 'public/vendor/lucide.min.js', 'public/vendor/README.md',
@@ -66,7 +68,7 @@ function Select-InstallRoot([string]$DefaultRoot) {
     '否：选择其他已有的额度一念目录。'
     '更新会保留所选目录里的使用记录和设置。'
   ) -join [Environment]::NewLine
-  $choice = [System.Windows.Forms.MessageBox]::Show($message, '额度一念 1.9.2 安装与更新', 'YesNoCancel', 'Question')
+  $choice = [System.Windows.Forms.MessageBox]::Show($message, '额度一念 安装与更新', 'YesNoCancel', 'Question')
   if ($choice -eq 'Yes') { return $DefaultRoot }
   if ($choice -ne 'No') { return }
   $picker = [System.Windows.Forms.FolderBrowserDialog]::new()

@@ -18,6 +18,41 @@ async function fakeHome(t) {
   return home;
 }
 
+test('Go 模型用量完整读取跨帧的大型工具事件，不把工具内容当成用量', { skip: !zstdAvailable }, async t => {
+  const home = await fakeHome(t);
+  const tool = JSON.stringify({ type: 'tool/ptc-dispatch-start', data: { payload: 'a'.repeat(10 * 1024 * 1024) } });
+  const end = tool.replace('ptc-dispatch-start', 'ptc-dispatch');
+  const cut = 9 * 1024 * 1024;
+  await writeJournal(home, 'tools', Buffer.concat([
+    frame(message({ id: 1, tokens: 17 }) + tool.slice(0, cut)),
+    frame(tool.slice(cut) + '\n' + end + '\n' + message({ id: 2, tokens: 19 }))
+  ]));
+  const result = await collectOpencodeModelUsage({home});
+  assert.equal(result.partial, false);
+  assert.equal(result.providers.length, 1);
+  assert.equal(result.providers[0].totalTokens, 36);
+  assert.equal(result.providers[0].models[0].requests, 2);
+});
+
+test('Go 模型用量仍标记不完整 JSON、超限普通行及伪装类型，只保留有效消息', { skip: !zstdAvailable }, async t => {
+  const home = await fakeHome(t);
+  const body = 'b'.repeat(8 * 1024 * 1024 + 1);
+  const prefix = '{"type":"tool/ptc-dispatch","payload":"';
+  const good = message({ id: 3, tokens: 23 });
+  const invalid = [
+    prefix + body + '"',
+    message({ id: 4, tokens: 999 }).replace('合成消息', body).trimEnd(),
+    prefix + body + '",' + message({ id: 5, tokens: 998 }).slice(1).trimEnd(),
+    prefix + body + 'b'.repeat(4 * 1024 * 1024) + '"}'
+  ];
+  for (const bad of invalid) {
+    await writeJournal(home, 'lines', Buffer.concat([frame(bad), frame('\n' + good)]));
+    const result = await collectOpencodeModelUsage({ home });
+    assert.equal(result.partial, true);
+    assert.equal(result.providers[0].totalTokens, 23);
+  }
+});
+
 function messageId(number) {
   return '10000000-0000-4000-8000-' + number.toString(16).padStart(12, '0');
 }
