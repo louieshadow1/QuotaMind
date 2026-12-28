@@ -309,6 +309,15 @@ test('输出 URL+码后进入 waiting，并返回带 expiresAt 的 DTO（不含 
 
 test('成功：auth.json 出现后写 config.accounts（managed/autoRefresh），并在 data/codex-profiles 下', async () => {
   const setup = await makeSetup();
+  const save = setup.store.saveConfig.bind(setup.store);
+  let saving = false;
+  let resume;
+  const gate = new Promise((resolve) => { resume = resolve; });
+  setup.store.saveConfig = async (...args) => {
+    saving = true;
+    await gate;
+    return save(...args);
+  };
   try {
     const started = await setup.manager.start({ name: '第二个号' });
     setup.fake.state.child.stdout.write(SAMPLE_OUTPUT);
@@ -316,6 +325,14 @@ test('成功：auth.json 出现后写 config.accounts（managed/autoRefresh）�
     await fs.writeFile(path.join(setup.manager.profileHome(started.profile), 'auth.json'), authJson('acct-second-1', 'Second'));
     setup.fake.state.child.exitCode = 0;
     setup.fake.state.child.emit('close', 0, null);
+    await waitFor(() => saving);
+    const pending = setup.manager.status(started.id);
+    assert.equal(pending.status, 'starting', '配置尚未写入时继续轮询');
+    assert.equal(pending.finishedAt, null);
+    assert.equal(pending.code, null);
+    assert.equal((await setup.manager.cancel(started.id)).status, 'starting');
+    await assert.rejects(setup.manager.start(), (err) => err.status === 409 && err.code === 'login_in_progress');
+    resume();
     const session = await waitFor(() => {
       const item = setup.manager.status();
       return item && item.status === 'success' ? item : null;
@@ -338,6 +355,7 @@ test('成功：auth.json 出现后写 config.accounts（managed/autoRefresh）�
     assert.ok(!dtoText.includes('ACCESS-TOKEN'), 'DTO 不能包含 token');
     assert.ok(!dtoText.includes('REFRESH-TOKEN'), 'DTO 不能包含 token');
   } finally {
+    resume();
     await cleanup(setup.dir, setup.manager);
   }
 });
