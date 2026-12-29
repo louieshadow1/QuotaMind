@@ -1,22 +1,27 @@
-<h1 align="center">额度一念 · QuotaMind</h1>
-
-<p align="center"><strong>还剩多少额度？什么时候重置？这次请求算在哪个模型上？</strong></p>
-<p align="center">在本机查看 Google Antigravity、Gemini 网页版、Codex、OpenCode Go 和 DeepSeek 的额度与 Token 用量。</p>
+<h1 align="center">额度一念<br><sub>QuotaMind</sub></h1>
 
 <p align="center">
-  简体中文 · <a href="README.en.md">English</a> &nbsp;|&nbsp;
-  <a href="https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip"><strong>下载离线演示</strong></a> ·
-  <a href="#windows-安装版"><strong>Windows x64</strong></a> ·
-  <a href="#linux-桌面启动"><strong>Linux x64</strong></a> ·
-  <a href="#从源码运行">源码启动</a> ·
-  <a href="#实机界面">实机截图</a> ·
-  <a href="docs/gallery.md">看功能图</a> ·
-  <a href="docs/usage.md">使用手册</a>
+  <strong>还剩多少额度？什么时候重置？</strong><br>
+  在本机查看 Google Antigravity、Gemini 网页版、Codex、OpenCode Go 和 DeepSeek 的额度与 Token 用量。
+</p>
+
+<p align="center">
+  <strong><a href="https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip">离线演示</a></strong> ·
+  <a href="#windows-安装版">Windows&nbsp;x64</a> ·
+  <a href="#linux-桌面启动">Linux&nbsp;x64</a> ·
+  <a href="README.en.md">English</a>
 </p>
 
 [![额度一念实机总览。左侧是各账号的剩余额度，右侧对比五个来源的 Token 用量。](docs/media/quotamind-live-overview.png)](docs/media/quotamind-live-overview.png)
 
 <p align="center">Windows 实机截图 · 账号与用量均为示例 · <a href="#实机界面">看分账、趋势和小窗</a></p>
+
+<p align="center">
+  <a href="#从源码运行">源码启动</a> ·
+  <a href="#实机界面">实机截图</a> ·
+  <a href="docs/gallery.md">功能图解</a> ·
+  <a href="docs/usage.md">使用手册</a>
+</p>
 
 **先试一次。** [下载演示 ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip)，解压后用浏览器打开 `QuotaMind-demo.html`。点一下 Codex，客户端从 4 次变成 5 次。再点 Deep Research，只有 Gemini 网页端的研报次数会增加。演示可离线使用，支持中英文，无需账号、密钥或 Node.js。[查看演示源码](docs/demo.html)
 

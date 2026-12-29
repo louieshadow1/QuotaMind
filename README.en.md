@@ -1,22 +1,27 @@
-<h1 align="center">QuotaMind · 额度一念</h1>
-
-<p align="center"><strong>Which model used your tokens? How much quota is left, and when does it reset?</strong></p>
-<p align="center">A local dashboard for Google Antigravity, Gemini web, Codex, OpenCode Go and DeepSeek.</p>
+<h1 align="center">QuotaMind<br><sub>额度一念</sub></h1>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · English &nbsp;|&nbsp;
-  <a href="https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip"><strong>Download offline demo</strong></a> ·
-  <a href="#windows-installer"><strong>Windows x64</strong></a> ·
-  <a href="#linux-desktop"><strong>Linux x64</strong></a> ·
-  <a href="#run-from-source">Run from source</a> ·
-  <a href="#screenshots">Screenshots</a> ·
-  <a href="#supported-sources">Supported sources</a> ·
-  <a href="#privacy-and-data">Privacy</a>
+  <strong>How much quota is left, and when does it reset?</strong><br>
+  Track quota and token usage locally for Google Antigravity, Gemini web, Codex, OpenCode Go and DeepSeek.
+</p>
+
+<p align="center">
+  <strong><a href="https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip">Offline demo</a></strong> ·
+  <a href="#windows-installer">Windows&nbsp;x64</a> ·
+  <a href="#linux-desktop">Linux&nbsp;x64</a> ·
+  <a href="README.md">简体中文</a>
 </p>
 
 [![QuotaMind on Windows shows remaining quotas in the sidebar and token usage across five sources in the dashboard.](docs/media/quotamind-live-overview.png)](docs/media/quotamind-live-overview.png)
 
 <p align="center">Windows screenshot with sample accounts and usage · <a href="#screenshots">See routing, trends and the widget</a></p>
+
+<p align="center">
+  <a href="#run-from-source">Run from source</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#supported-sources">Sources</a> ·
+  <a href="#privacy-and-data">Privacy</a>
+</p>
 
 **Try it without an account.** [Download the demo ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip), unzip it and open `QuotaMind-demo.html` in a browser. Click Codex to take the client total from four requests to five. Now click Deep Research. Only the Gemini web counter moves. This bilingual demo uses sample data, works offline and needs no API key or Node.js. [Inspect the HTML](docs/demo.html).
 
