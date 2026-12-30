@@ -368,18 +368,34 @@
         </details>
 
         <details id="deepseek-platform-panel" class="panel">
-          <summary><i class="deepseek-mark" aria-hidden="true"></i>DeepSeek 平台登录态（消费 / 余额）</summary>
-          <form id="deepseek-platform-form" autocomplete="off">
-            <label>平台 userToken
-              <input name="token" type="password" placeholder="登录 platform.deepseek.com 后从 localStorage 复制 userToken">
-            </label>
-            <div class="form-actions">
-              <button class="btn primary" type="submit">保存登录态</button>
-              <button class="btn" type="button" id="deepseek-platform-clear">清除</button>
-              <span id="deepseek-platform-result" class="form-result"></span>
-            </div>
-            <p class="hint">打开 <code>platform.deepseek.com</code> → F12 → Application → Local Storage → <code>userToken</code>，复制值粘贴到这里。仅存本机，用于读取官方余额、累计消费和近 30 天用量（私有接口，可能随网站改版失效）。</p>
-          </form>
+          <summary><i class="deepseek-mark" aria-hidden="true"></i>DeepSeek 平台 · API 用量与余额</summary>
+          <p class="hint">两个账户分别保存登录态，按天同步最近 30 天的 API 用量。更换登录态时请使用同一个账户，已有记录会保留。</p>
+          <div id="deepseek-login-status" class="form-result" role="status">正在读取账户设置…</div>
+          <div class="source-subblock">
+            <form id="deepseek-platform-form" data-ds-account="primary" method="post" autocomplete="off">
+              <label><span><strong class="ds-account-name">原账户</strong> · <span class="ds-login-state">读取中</span></span>
+                <input name="token" type="password" required maxlength="2000" autocomplete="off" disabled placeholder="原账户的 userToken">
+              </label>
+              <div class="form-actions">
+                <button class="btn primary" type="submit" disabled>保存原账户</button>
+                <button class="btn" type="button" id="deepseek-platform-clear" disabled>清除登录态</button>
+                <span id="deepseek-platform-result" class="form-result" role="status"></span>
+              </div>
+            </form>
+          </div>
+          <div class="source-subblock">
+            <form id="deepseek-second-form" data-ds-account="secondary" method="post" autocomplete="off">
+              <label><span><strong class="ds-account-name">账户 2</strong> · <span class="ds-login-state">读取中</span></span>
+                <input name="token" type="password" required maxlength="2000" autocomplete="off" disabled placeholder="账户 2 的 userToken">
+              </label>
+              <div class="form-actions">
+                <button class="btn primary" type="submit" disabled>同步账户 2</button>
+                <button class="btn" type="button" disabled>清除登录态</button>
+                <span class="form-result" role="status"></span>
+              </div>
+            </form>
+          </div>
+          <p class="hint">在 <code>platform.deepseek.com</code> 登录对应账户，按 F12，依次打开 Application → Local Storage → 该站点，复制 <code>userToken</code> 的值。仅填在本机面板中，保存在本机 <code>data/secrets.json</code>。API Key 只能查询余额。平台接口可能随网站改版失效。</p>
         </details>
 
         <details id="antigravity-panel" class="panel">
@@ -533,7 +549,8 @@
             <div class="grid2">
               <label>来源渠道
                 <select name="channel">
-                  <option value="deepseek">DeepSeek</option>
+                  <option value="deepseek">DeepSeek · 原账户</option>
+                  <option value="deepseekSecond" disabled>DeepSeek · 账户 2</option>
                   <option value="codex">Codex</option>
                   <option value="opencode">OpenCode Go</option>
                   <option value="opencodeOther">OpenCode 其它路由</option>
@@ -552,7 +569,7 @@
               <button class="btn primary" type="submit">导入</button>
               <span id="import-result" class="form-result"></span>
             </div>
-            <p class="hint">CSV 每行 <code>date,tokens[,费用]</code>；JSON 支持 <code>[{"date":"2026-08-01","tokens":1200000,"costCny":0.31}]</code>。导入按「取较大值」合并进 <code>data/daily-history.json</code>（先备份 .bak），不会覆盖更大的历史值。</p>
+            <p class="hint">CSV 每行 <code>date,tokens[,费用]</code>，DeepSeek 可在第 4 列填请求数。JSON 示例 <code>[{"date": "2026-08-01", "tokens": 1200000, "costCny": 0.31, "requests": 8}]</code>。导入前请选对账户。同一账户同一天的各项数值取较大值，两个账户分别保存。</p>
           </form>
       </section>
 
@@ -712,7 +729,7 @@
             <li><a class="inline-link" href="#go-panel">OpenCode Go 订阅</a>可逐条添加，每条使用自己的 Go API Key 和 DSH 路由 ID。账户额度卡显示 5 小时、每周和每月的额度。接入 Claw 后，账户的本机累计包含已核实的 Claw 用量。输入、缓存和输出各计一次，官网跨设备累计单独显示。共用路由或缺少回执的请求不分摊到账号。</li>
             <li>每张订阅额度卡的「官网累计 Token（跨设备）」按各自工作区同步官网记录，首次最多回溯 90 天。展开卡片下方的「官网模型 Token 明细」，可查看各模型的输入、输出、缓存 Token 和占比。面板服务运行时会继续归档。</li>
             <li>有官网用量明细时，每条 Go 订阅按自己的续订账期显示预计扣减最多的三个模型。百分比以该订阅<strong>本期月总额度</strong>为分母，卡片标为「估算」。同步成功时显示「官网自动更新」，也可从对应订阅卡导入该工作区的官网用量 CSV。</li>
-            <li><a class="inline-link" href="#deepseek-platform-panel">DeepSeek 平台登录态</a>保存后可查看官方余额、累计消费和近期用量。</li>
+            <li><a class="inline-link" href="#deepseek-platform-panel">DeepSeek 平台登录态</a>支持两个独立账户，分开查看余额、消费及近期 API 用量。</li>
             <li><a class="inline-link" href="#add-panel">添加中转站</a>时选择站点类型并填写地址和令牌。New API 默认按 1 USD = 500000 quota 换算，可按站点调整。</li>
           </ul>
         </section>

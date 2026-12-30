@@ -25,9 +25,15 @@
 
 **Try it without an account.** [Download the demo ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip), unzip it and open `QuotaMind-demo.html` in a browser. Click Codex to take the client total from four requests to five. Now click Deep Research. Only the Gemini web counter moves. This bilingual demo uses sample data, works offline and needs no API key or Node.js. [Inspect the HTML](docs/demo.html).
 
-> **[QuotaMind v1.10.0](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)** ships with a [Windows installer](#windows-installer) and a [Linux bundle](#linux-desktop). Both track Antigravity model routes and Gemini web activity separately. The main app uses Chinese labels.
+> **[QuotaMind v1.11.0](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.11.0)** supports two DeepSeek accounts in the [Windows installer](#windows-installer) and [Linux bundle](#linux-desktop). Screenshots and demos use sample data.
 
 ## What's new
+
+**Track two DeepSeek accounts together.** Your current login and history stay under 原账户. To add a second login, go to 管理 → 来源设置 → DeepSeek 平台 and save its `userToken` under 账户 2. Keep both tokens private.
+
+Each account has its own balance and recent API usage. The overview adds both accounts’ daily totals. When importing CSV or JSON, choose the matching account. Repeated imports keep the larger value for each metric on each day. [Setup guide in Chinese](docs/usage.md#34-deepseek-平台)
+
+## Antigravity model routes
 
 **Switch orchestrator models mid-chat in Google Antigravity.** QuotaMind attributes each recorded request to the route it actually took. Switching alone adds nothing. Recognized external requests are excluded from native usage.
 
@@ -91,14 +97,14 @@ If port 8799 is busy, use `node server.mjs --port 8800` and open [127.0.0.1:8800
 
 ### Linux desktop
 
-[Download the Linux x64 bundle](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Linux-x64.tar.gz) · [SHA-256 file](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Linux-x64.tar.gz.sha256) · [v1.10.0 release notes](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)
+[Download the Linux x64 bundle](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Linux-x64.tar.gz) · [SHA-256 file](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Linux-x64.tar.gz.sha256) · [v1.11.0 release notes](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.11.0)
 
 Tested on **Debian 13 x86-64**. The bundle includes Node.js 24 and uses glibc, Bash, flock and your desktop browser. Save both files in one directory. Check the hash before extracting and launching the app.
 
 ```sh
-sha256sum -c QuotaMind-Linux-x64.tar.gz.sha256
-tar -xzf QuotaMind-Linux-x64.tar.gz
-cd QuotaMind-Linux-x64
+sha256sum -c QuotaMind-Linux-x64.tar.gz.sha256 &&
+tar -xzf QuotaMind-Linux-x64.tar.gz &&
+cd QuotaMind-Linux-x64 &&
 bash start.sh --desktop
 ```
 
@@ -108,7 +114,7 @@ From a source checkout, run `bash start.sh --check` to check your Node.js instal
 
 ### Windows installer
 
-[Download the Windows x64 installer](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Setup.exe) · [SHA-256 checksums](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/SHA256SUMS.txt) · [v1.10.0 release notes](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)
+[Download the Windows x64 installer](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Setup.exe) · [SHA-256 checksums](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/SHA256SUMS.txt) · [v1.11.0 release notes](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.11.0)
 
 The installer includes Node.js 24 and is unsigned. In PowerShell, run `Get-FileHash .\QuotaMind-Setup.exe -Algorithm SHA256` and compare the result with the matching entry in the checksum file before running the installer.
 
@@ -127,7 +133,7 @@ Back up the old `data/` directory and exit the running app before opening `Quota
 | Gemini web | Per-account activity, token estimates and quota snapshots | Manual entries or an optional userscript. Verify account indexes after switching accounts |
 | Codex / ChatGPT | Usage, multiple accounts, remaining quotas and reset times | A local Codex login or an added account |
 | OpenCode Go | Subscription limits and model usage | A Go API key. Local usage attribution also needs matching routes and readable logs |
-| DeepSeek | Account balance, spending and available usage | A platform login |
+| [DeepSeek](docs/usage.md#34-deepseek-平台) | Separate balances, spending and API usage for up to two accounts | One platform login per account |
 | Relay services | Balances or token quotas | New API, Sub2API or a custom HTTP JSON endpoint |
 
 Compare daily usage over time, filter by source, open the quota widget in its own window, or import CSV and JSON history. [See the feature gallery](docs/gallery.md) · [17-second overview in Chinese](docs/media/quotamind-demo-17s.mp4)

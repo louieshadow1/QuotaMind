@@ -17,9 +17,7 @@ const rowNewapi = document.querySelector('#row-newapi');
 const goForm = document.querySelector('#go-form');
 const goResult = document.querySelector('#go-result');
 const goList = document.querySelector('#go-list');
-const deepseekPlatformForm = document.querySelector('#deepseek-platform-form');
-const deepseekPlatformResult = document.querySelector('#deepseek-platform-result');
-const deepseekPlatformClear = document.querySelector('#deepseek-platform-clear');
+const deepseekForms = document.querySelectorAll('form[data-ds-account]');
 const dataDirEl = document.querySelector('#data-dir');
 const codexList = document.querySelector('#codex-list');
 const codexForm = document.querySelector('#codex-form');
@@ -1449,8 +1447,26 @@ function renderUsage(data) {
       value,
       basis,
       totalTokens ? (deepseekTokens / totalTokens) * 100 : 0,
-      palette.deepseek
+      palette.deepseek,
+      deepseek.accounts?.length > 1 ? '2 个账户' : ''
     );
+    if (deepseek.accounts?.length > 1) {
+      const meta = item.querySelector('.ub-meta');
+      meta.classList.add('ub-accounts');
+      meta.replaceChildren();
+      for (const account of deepseek.accounts) {
+        const row = el('div', 'ub-account');
+        const status = account.status === 'duplicate' ? '重复登录' : account.status === 'mismatch' ? '账户不符'
+          : account.status === 'error' ? '同步失败' : account.tokens30d != null ? '已同步' : account.tokens ? '本机记录' : '待同步';
+        const value = account.tokens || (account.tokens30d === 0 ? 0 : null);
+        row.append(el('span', 'ub-account-name', account.name), el('span', '', status),
+          el('span', 'ub-account-value', value == null ? '—' : fmtTokens(value)));
+        row.title = [value == null ? '暂无记录' : value.toLocaleString('zh-CN') + ' tokens',
+          account.requests == null ? '' : account.requests.toLocaleString('zh-CN') + ' 次请求',
+          account.costCny == null ? '' : '已记录费用 ' + fmtMoney(account.costCny, 'CNY')].filter(Boolean).join(' · ');
+        meta.append(row);
+      }
+    }
     if (archive?.firstDate) item.title += `\n归档范围：${archive.firstDate} 至 ${archive.lastDate}`;
     breakdown.append(item);
     if (archive?.warning) card.append(el('p', 'usage-note', archive.warning));
@@ -2140,6 +2156,16 @@ function dailyDetailLines(entry, metric) {
     }
     return lines;
   }
+  if (metric.key === 'deepseekTokens' && entry.deepseekByAccount) {
+    const accounts = state.dailyData?.deepseekAccounts || [{ id: 'primary', name: '原账户' }, { id: 'secondary', name: '账户 2' }];
+    for (const { id, name } of accounts) {
+      const tokens = entry.deepseekByAccount[id];
+      if (tokens > 0) {
+        const requests = id === 'secondary' ? entry.deepseekSecondRequests : entry.deepseekRequests;
+        lines.push(name + ' · ' + fmtTokens(tokens) + (requests == null ? '' : ' · ' + requests.toLocaleString('zh-CN') + ' 次请求'));
+      }
+    }
+  }
   if (metric.key === 'codexTokens' && entry.codexByAccount) {
     const items = Object.entries(entry.codexByAccount)
       .map(([accountId, tokens]) => ({ accountId, tokens: Number(tokens) || 0 }))
@@ -2382,7 +2408,8 @@ function renderDaily(data) {
     { key: 'codexTokens', name: routes.codexLabel, color: moduleColor('codex', '#c15f3c'), costKey: null },
     {
       key: 'deepseekTokens',
-      name: data.deepseekSource === 'official' ? 'DeepSeek（官方按天）' : 'DeepSeek（本机估算）',
+      name: data.deepseekSource === 'accounts' ? 'DeepSeek（分账户归档）'
+        : data.deepseekSource === 'official' ? 'DeepSeek（官方按天）' : 'DeepSeek（本机估算）',
       color: moduleColor('deepseek', '#bb8a52'),
       costKey: 'deepseekCostCny',
     },
@@ -2706,7 +2733,18 @@ function platformMetrics(provider) {
   wrap.append(metric('累计消费', fmtMoney(provider.spentCny, 'CNY'), 'spend'));
 
   const body = el('div', 'ds-body');
-  body.append(wrap);
+  const ds = state.usage?.channels?.find(channel => channel.id === 'deepseek');
+  const account = ds?.accounts?.find(a => a.id === provider.accountId);
+  if (account?.tokens) {
+    const total = el('div', 'ds-30d');
+    total.append(el('span', 'ds-30d-label', '已登记 '), el('b', '', account.tokens.toLocaleString('zh-CN') + ' tokens'));
+    const metrics = [];
+    if (account.requests != null) metrics.push(account.requests.toLocaleString('zh-CN') + ' 次请求');
+    if (account.costCny != null) metrics.push('已记录费用 ' + fmtMoney(account.costCny, 'CNY'));
+    body.append(total);
+    if (metrics.length) body.append(el('div', 'ds-30d', metrics.join(' · ')));
+  }
+  if (provider.status === 'ok' || provider.stale || !account?.tokens) body.append(wrap);
   if (provider.tokens30d !== null && provider.tokens30d !== undefined) {
     const strip = el('div', 'ds-30d');
     strip.append(el('span', 'ds-30d-label', '近 30 天用量 '));
@@ -3463,6 +3501,13 @@ function createCard(provider) {
 
   if (provider.kind === 'deepseek-platform') {
     card.append(platformMetrics(provider));
+    if (provider.status !== 'ok') {
+      card.append(cardAction('设置登录态', () => {
+        navigateDashboard('deepseek-platform-panel');
+        const id = provider.accountId === 'secondary' ? 'secondary' : 'primary';
+        document.querySelector('form[data-ds-account="' + id + '"] input')?.focus();
+      }, 'btn'));
+    }
   } else {
     const windowsEl = renderCardWindows(provider);
     if (windowsEl) card.append(windowsEl);
@@ -3867,7 +3912,7 @@ function renderOtherGlance(providers, failed = false) {
     if (status === 'ok' && provider.stale) status = 'stale';
     if (failed && status === 'ok') status = 'error';
     const caption = el('span', 'go-glance-name');
-    const shortName = provider.kind === 'deepseek-platform' ? 'DeepSeek 平台'
+    const shortName = provider.kind === 'deepseek-platform' ? (provider.accountName || provider.name || 'DeepSeek 平台')
       : provider.kind === 'deepseek' ? 'DeepSeek API'
         : (provider.name || '中转站');
     caption.append(el('span', `glance-status-dot ${status}`), el('span', '', shortName));
@@ -5745,6 +5790,7 @@ async function loadConfig() {
     renderGoSubscriptions(
       (config.providers && config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || []
     );
+    renderDeepseekSettings(config.providers?.deepseekPlatform);
     renderAntigravitySettings(config.providers && config.providers.antigravity);
     renderGeminiWebSettings(config.providers && config.providers.geminiWeb);
     if (state.data) {
@@ -6191,41 +6237,68 @@ goForm.addEventListener('submit', async (event) => {
   }
 });
 
-deepseekPlatformForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const token = String(new FormData(deepseekPlatformForm).get('token') || '').trim();
-  if (!token) {
-    deepseekPlatformResult.className = 'form-result err';
-    deepseekPlatformResult.textContent = '请填写平台 userToken';
-    return;
+function renderDeepseekSettings(config) {
+  const status = document.querySelector('#deepseek-login-status');
+  const ready = Array.isArray(config?.accounts);
+  status.textContent = !ready ? '请停止并重新启动额度一念，以启用双账户。'
+    : !config.enabled ? 'DeepSeek 平台同步已关闭' : '';
+  status.hidden = !status.textContent;
+  document.querySelector('#import-form option[value="deepseekSecond"]').disabled = !ready;
+  for (const form of deepseekForms) {
+    const account = config?.accounts?.find(a => a.id === form.dataset.dsAccount);
+    const disabled = !account || !config.enabled || account.fromEnv || form.dataset.busy === '1';
+    if (account) {
+      form.querySelector('.ds-account-name').textContent = account.name;
+      form.elements.token.placeholder = account.name + '的 userToken';
+      const channel = account.id === 'primary' ? 'deepseek' : 'deepseekSecond';
+      document.querySelector('#import-form option[value="' + channel + '"]').textContent = 'DeepSeek · ' + account.name;
+    }
+    form.querySelector('.ds-login-state').textContent = !account ? '等待服务更新' : account.fromEnv ? '由环境变量配置'
+      : account.hasToken ? '已保存登录态' : '未设置登录态';
+    form.elements.token.disabled = disabled;
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = disabled;
+    submit.textContent = account?.hasToken ? '更新并同步' : '保存并同步';
+    if (account) submit.setAttribute('aria-label', submit.textContent + ' · ' + account.name);
+    form.querySelector('[type="button"]').disabled = disabled || !account.hasToken;
   }
-  deepseekPlatformResult.className = 'form-result';
-  deepseekPlatformResult.textContent = '保存中…';
-  try {
-    await api('/api/deepseek-platform-token', { method: 'PUT', body: { token } });
-    deepseekPlatformResult.className = 'form-result ok';
-    deepseekPlatformResult.textContent = '已保存，正在查询官方余额与消费…';
-    deepseekPlatformForm.reset();
-    await load(true);
-    deepseekPlatformResult.textContent = '登录态已保存并完成查询';
-  } catch (err) {
-    deepseekPlatformResult.className = 'form-result err';
-    deepseekPlatformResult.textContent = `保存失败：${err.message}`;
-  }
-});
+}
 
-deepseekPlatformClear.addEventListener('click', async () => {
-  if (!window.confirm('清除本机保存的 DeepSeek 平台登录态？')) return;
+async function updateDeepseekLogin(form, clear) {
+  const id = form.dataset.dsAccount;
+  const account = state.config?.providers?.deepseekPlatform?.accounts?.find(a => a.id === id);
+  if (!account || form.dataset.busy === '1') return;
+  if (clear && !window.confirm('清除「' + account.name + '」的登录态？已登记的用量将保留。')) return;
+  const result = form.querySelector('.form-result');
+  const token = form.elements.token.value.trim();
+  result.className = 'form-result';
+  result.textContent = clear ? '正在清除…' : '正在验证平台用量…';
+  form.dataset.busy = '1';
+  renderDeepseekSettings(state.config.providers.deepseekPlatform);
   try {
-    await api('/api/deepseek-platform-token', { method: 'DELETE' });
-    deepseekPlatformResult.className = 'form-result ok';
-    deepseekPlatformResult.textContent = '已清除';
-    await load(true);
+    const response = await api('/api/deepseek-platform-token/' + id, clear
+      ? { method: 'DELETE' } : { method: 'PUT', body: { token } });
+    form.reset();
+    account.hasToken = !clear;
+    result.className = 'form-result ' + (response.warning ? 'err' : 'ok');
+    result.textContent = response.warning || (clear ? '已清除登录态，历史保留' : '已验证登录态并同步用量');
+    await Promise.all([loadConfig(), load(true)]);
   } catch (err) {
-    deepseekPlatformResult.className = 'form-result err';
-    deepseekPlatformResult.textContent = `清除失败：${err.message}`;
+    result.className = 'form-result err';
+    result.textContent = err.message;
+  } finally {
+    delete form.dataset.busy;
+    renderDeepseekSettings(state.config.providers.deepseekPlatform);
   }
-});
+}
+
+for (const form of deepseekForms) {
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    updateDeepseekLogin(form, false);
+  });
+  form.querySelector('[type="button"]').addEventListener('click', () => updateDeepseekLogin(form, true));
+}
 
 const antigravityStatusEl = document.querySelector('#antigravity-status');
 const antigravityToggleBtn = document.querySelector('#antigravity-toggle');
@@ -7014,7 +7087,8 @@ if (importForm) {
       if (result.errors && result.errors.length) {
         importResult.textContent += '：' + result.errors[0];
       }
-      await Promise.all([loadDaily(true), loadUsage()]);
+      if (channel === 'deepseek' || channel === 'deepseekSecond') await load(true);
+      else await Promise.all([loadDaily(true), loadUsage()]);
     } catch (err) {
       importResult.className = 'form-result err';
       importResult.textContent = '导入失败：' + err.message;

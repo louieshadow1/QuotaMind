@@ -1,6 +1,6 @@
 {
   "name": "quota-board",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "private": true,
   "type": "module",
   "description": "额度一念在本机汇总 Codex、OpenCode Go、DeepSeek、Google Antigravity、Gemini 网页版和中转站的额度与用量",

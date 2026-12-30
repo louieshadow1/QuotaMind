@@ -1,5 +1,16 @@
 # 更新日志
 
+## [1.11.0 · 2026-12-31](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.11.0)
+
+[Windows x64 安装包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Setup.exe) · [Linux x64 便携包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Linux-x64.tar.gz) · [SHA-256 校验清单](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/SHA256SUMS.txt)
+
+- DeepSeek 支持两个平台账户。原有登录态和历史保留在「原账户」，可在「管理 → 来源设置」添加「账户 2」。
+- 两张额度卡分别显示余额与近期 API 用量。总览和日历按账户汇总，支持分别导入 CSV 和 JSON。同一账户同一天各项取较大值，避免重复计入。
+- 保存前验证登录态，拦截相同令牌和可识别的重复账户。单个账户失效时另一个仍可同步，清除登录态会保留历史。
+- 保留每日小额费用精度，支持记录请求数。Linux 桌面启动继续忽略环境中的平台凭据。
+
+[双账户设置与统计规则](docs/usage.md#34-deepseek-平台)
+
 ## [1.10.0 · 2026-12-28](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)
 
 [Windows x64 安装包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Setup.exe) · [Linux x64 便携包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Linux-x64.tar.gz) · [SHA-256 校验清单](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/SHA256SUMS.txt)

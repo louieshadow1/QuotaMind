@@ -25,9 +25,15 @@
 
 **先试一次。** [下载演示 ZIP](https://raw.githubusercontent.com/louieshadow1/QuotaMind/main/docs/media/QuotaMind-demo.zip)，解压后用浏览器打开 `QuotaMind-demo.html`。点一下 Codex，客户端从 4 次变成 5 次。再点 Deep Research，只有 Gemini 网页端的研报次数会增加。演示可离线使用，支持中英文，无需账号、密钥或 Node.js。[查看演示源码](docs/demo.html)
 
-> **[v1.10.0 正式版](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)** 同时提供 [Windows 安装包](#windows-安装版) 和 [Linux 便携包](#linux-桌面启动)。两端都支持反重力模型路由和 Gemini 网页版独立计数。图和演示使用示例数据。
+> **[v1.11.0 正式版](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.11.0)** 已发布。[Windows 安装版](#windows-安装版) 和 [Linux 便携版](#linux-桌面启动) 都支持 DeepSeek 双账户。截图和演示使用示例数据。
 
 ## 本次更新
+
+**DeepSeek 现在可以同时查看两个账户。** 升级后，已有登录态和历史记录保留在「原账户」。打开「管理 → 来源设置 → DeepSeek 平台」，在「账户 2」填入另一个账户的 `userToken`，点击「保存并同步」。只用一个账户时无需操作。
+
+「账户额度」分别显示余额和近期 API 用量。总览和每日统计会把两个账户的用量相加。导入 CSV 或 JSON 时请选对账户，同一账户同一天重复导入，各项数值保留较大值。[查看设置和统计规则](docs/usage.md#34-deepseek-平台)
+
+## 反重力模型路由
 
 在 **Google Antigravity（谷歌反重力）** 的同一段对话里更换编排器模型，额度一念按每次请求实际经过的路由统计。切换模型本身不会增加次数。
 
@@ -91,14 +97,14 @@ node server.mjs
 
 ### Linux 桌面启动
 
-[下载 Linux x64 便携包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Linux-x64.tar.gz) · [SHA-256 校验文件](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Linux-x64.tar.gz.sha256) · [v1.10.0 发行说明](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)
+[下载 Linux x64 便携包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Linux-x64.tar.gz) · [SHA-256 校验文件](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Linux-x64.tar.gz.sha256) · [v1.11.0 发行说明](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.11.0)
 
 已在 **Debian 13 x86-64** 实测，内含 Node.js 24，无需运行 `npm install`。需要 glibc、Bash、flock 和桌面浏览器。把上面两个文件下载到同一目录，校验通过后再解压启动。
 
 ```sh
-sha256sum -c QuotaMind-Linux-x64.tar.gz.sha256
-tar -xzf QuotaMind-Linux-x64.tar.gz
-cd QuotaMind-Linux-x64
+sha256sum -c QuotaMind-Linux-x64.tar.gz.sha256 &&
+tar -xzf QuotaMind-Linux-x64.tar.gz &&
+cd QuotaMind-Linux-x64 &&
 bash start.sh --desktop
 ```
 
@@ -108,7 +114,7 @@ bash start.sh --desktop
 
 ### Windows 安装版
 
-[下载 Windows x64 安装包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/QuotaMind-Setup.exe) · [SHA-256 校验清单](https://github.com/louieshadow1/QuotaMind/releases/download/v1.10.0/SHA256SUMS.txt) · [v1.10.0 发行说明](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.10.0)
+[下载 Windows x64 安装包](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/QuotaMind-Setup.exe) · [SHA-256 校验清单](https://github.com/louieshadow1/QuotaMind/releases/download/v1.11.0/SHA256SUMS.txt) · [v1.11.0 发行说明](https://github.com/louieshadow1/QuotaMind/releases/tag/v1.11.0)
 
 安装包内含 Node.js 24，未做数字签名。下载后在 PowerShell 运行 `Get-FileHash .\QuotaMind-Setup.exe -Algorithm SHA256`，与校验清单中的同名文件核对。确认一致后，双击安装包运行。
 
@@ -127,7 +133,7 @@ bash start.sh --desktop
 | [Gemini 网页版](docs/usage.md#36-gemini-网页版) | 多账号对话、研究、生图、估算 Token 与官网额度 | 手动记账或可选同步脚本，注意核对账号索引 |
 | [Codex / ChatGPT](docs/usage.md#32-codex--chatgpt) | 多账号额度、重置时间与用量 | 本机 Codex 登录态或单独添加账号 |
 | [OpenCode Go](docs/usage.md#33-opencode-go) | 多订阅额度和模型用量 | Go API Key。归集本机用量还需匹配路由和可读日志 |
-| [DeepSeek](docs/usage.md#34-deepseek-平台) | 平台余额、累计消费与可用的用量数据 | 对应平台登录态 |
+| [DeepSeek](docs/usage.md#34-deepseek-平台) | 最多两个账户，分别显示余额、累计消费和 API 用量 | 每个账户各自的平台登录态 |
 | [中转站](docs/usage.md#3-配置每个来源) | 账户余额或令牌额度 | New API、Sub2API 或自定义 HTTP JSON 配置 |
 
 [按日和来源看趋势](docs/media/quotamind-trends.png) · [把额度放进独立小窗](docs/media/quotamind-widget.png) · [比较反重力算力池](docs/media/quotamind-pools.png) · [导入历史](docs/usage.md#5-查看历史与导入) · [17 秒介绍片](docs/media/quotamind-demo-17s.mp4)

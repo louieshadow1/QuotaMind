@@ -82,13 +82,17 @@ test('Linux 初次启动识别本地用量，不自动接入已有账号，重�
   const fake = 'oc_sk_' + 'Z'.repeat(16);
   await fs.writeFile(path.join(opencode, 'auth.json'), JSON.stringify({ opencodeGo: { key: fake } }));
   env.DEEPSEEK_PLATFORM_TOKEN = 'test-deepseek';
+  env.DEEPSEEK_PLATFORM_TOKEN_2 = 'test-deepseek-secondary';
   env.OPENCODE_GO_API_KEY = fake;
   const guard = "import fs from 'node:fs';globalThis.fetch=async()=>{fs.writeFileSync(process.env.HOME+'/attempted','1');throw Error('offline')}";
   env.NODE_OPTIONS = '--import=data:text/javascript;base64,' + Buffer.from(guard).toString('base64');
   const { exited, url } = await start();
   const resp = async endpoint => (await fetch(url + '/api/' + endpoint)).json();
   assert.equal((await resp('health')).ok, true);
-  assert.equal((await resp('config')).providers.codex.accounts.length, 0);
+  const config = await resp('config');
+  assert.equal(config.providers.codex.accounts.length, 0);
+  assert.deepEqual(config.providers.deepseekPlatform.accounts.map(a => [a.hasToken, a.fromEnv]),
+    [[false, false], [false, false]]);
   const use = (await resp('usage?refresh=1')).channels.find(entry => entry.id === 'codex');
   assert.equal(use.source, 'local');
   assert.equal(use.tokens.total, 321);

@@ -1,12 +1,13 @@
 import http from 'node:http';
 import net from 'node:net';
-import { timingSafeEqual, randomBytes } from 'node:crypto';
+import { timingSafeEqual, randomBytes, createHash } from 'node:crypto';
 import { promises as fs, readFileSync, openSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStore, expandHome, ConfigWriteError } from './lib/config.mjs';
+import { withFileLock } from './lib/file-lock.mjs';
 import { createGoOfficialEstimateReader } from './lib/go-official-estimate.mjs';
 import { goAccounting, reconcileGoDays, opencodeModelUsageForSubscriptions } from './lib/opencode-model-service.mjs';
 import { readClawGo, addClawDays, addClawUsage } from './lib/claw-go.mjs';
@@ -69,6 +70,8 @@ import {
   parseImportData,
   IMPORT_CHANNELS,
   readHistory,
+  readHistoryFile,
+  deepseekSecondPath,
   writeHistory,
   writeHistoryFile,
   importDays,
@@ -402,6 +405,7 @@ const API_ROUTES = [
   { test: (p) => p === '/api/opencode-go/subscriptions', methods: ['POST'] },
   { test: (p) => /^\/api\/opencode-go\/subscriptions\/[^/]+$/.test(p), methods: ['PUT', 'DELETE'] },
   { test: (p) => p === '/api/deepseek-key' || p === '/api/deepseek-platform-token', methods: ['PUT', 'DELETE'] },
+  { test: (p) => /^\/api\/deepseek-platform-token\/(primary|secondary)$/.test(p), methods: ['PUT', 'DELETE'] },
   { test: (p) => p === '/api/antigravity', methods: ['PUT'] },
   { test: (p) => p === '/api/antigravity/accounts', methods: ['GET', 'POST'] },
   { test: (p) => /^\/api\/antigravity\/accounts\/[^/]+$/.test(p), methods: ['PUT', 'DELETE'] },
@@ -454,15 +458,127 @@ function codexAccountsForUsage(config) {
   return entries;
 }
 
+const DEEPSEEK_ACCOUNTS = [
+  { id: 'primary', name: '原账户', ref: 'DEEPSEEK_PLATFORM_TOKEN', providerId: 'deepseek-platform', channel: 'deepseek' },
+  { id: 'secondary', name: '账户 2', ref: 'DEEPSEEK_PLATFORM_TOKEN_2', providerId: 'deepseek-platform-2', channel: 'deepseekSecond' }
+];
+const deepseekReads = new WeakMap();
+const deepseekSettings = new WeakMap();
+
+async function loadDeepseekSettings(store) {
+  let saved;
+  try {
+    saved = JSON.parse(await fs.readFile(path.join(store.dataDir, 'deepseek-accounts.json'), 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('[quota-board] 无法读取 DeepSeek 账户名称，使用默认名称。');
+    return;
+  }
+  deepseekSettings.set(store, DEEPSEEK_ACCOUNTS.map(slot => {
+    const { name, userHash } = saved?.[slot.id] || {};
+    return { ...slot, name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : slot.name,
+      userHash: typeof userHash === 'string' && /^[a-f0-9]{64}$/.test(userHash) ? userHash : null };
+  }));
+}
+
+function deepseekSlots(store) {
+  return deepseekSettings.get(store) || DEEPSEEK_ACCOUNTS;
+}
+
+async function queryDeepseekAccounts(store, candidate = null) {
+  const slots = deepseekSlots(store);
+  const tokens = await Promise.all(slots.map(({ id, ref }) =>
+    id === candidate?.id ? candidate.token : store.getSecret(ref)));
+  const sameLogin = Boolean(tokens[0] && tokens[0] === tokens[1]);
+  const identities = [];
+  const accounts = await Promise.all(slots.map(async ({ id, name, userHash }, index) => {
+    const token = tokens[index];
+    if (!token) return { id, name, status: 'unconfigured' };
+    if (index === 1 && sameLogin) return { id, name, status: 'duplicate' };
+    try {
+      const provider = await fetchDeepSeekPlatform({ token, onAccountId: (value) => { identities[index] = value; } });
+      const identity = identities[index];
+      // 仅当平台也提供与导出表相同格式的用户 UUID 时核对归属，绝不以 API Key 作为账户标识。
+      if (identity && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(identity)) {
+        identities[index] = identity.toLowerCase();
+        const hash = createHash('sha256').update(identities[index]).digest('hex');
+        if ((userHash && userHash !== hash) || slots[1 - index].userHash === hash) {
+          return { id, name, status: 'mismatch', error: '登录账户与账单归属不符，已暂停同步。' };
+        }
+      }
+      return { id, name, status: 'ok', provider };
+    } catch (error) {
+      return { id, name, status: 'error', error: error instanceof HttpError ? error.message : '查询 DeepSeek 平台失败' };
+    }
+  }));
+  if (accounts[0].provider && accounts[1].provider && identities[0] && identities[0] === identities[1]) {
+    accounts[1] = { id: 'secondary', name: accounts[1].name, status: 'duplicate' };
+  }
+  const active = accounts.filter(({ status }) => status !== 'unconfigured');
+  if (!active.length) return null;
+  const sum = (key) => active.every(({ provider }) => Number.isFinite(provider?.[key]))
+    ? Number(active.reduce((n, { provider }) => n + provider[key], 0).toFixed(10)) : null;
+  const [rows, secondRows] = accounts.map(({ provider }, index) => {
+    const { tokensField, costField, requestsField } = IMPORT_CHANNELS[DEEPSEEK_ACCOUNTS[index].channel];
+    return (provider?.daily || []).map(({ date, tokens, costCny, requests }) => ({
+      date, [tokensField]: tokens, [costField]: costCny, ...(requestsField ? { [requestsField]: requests } : {})
+    }));
+  });
+  return { accounts, rows, secondRows, spentCny: sum('spentCny'), requests30d: sum('requests30d') };
+}
+
+// 总览和每日统计同时刷新时只向平台查询一轮。失效的登录态不会阻止另一账户入档。
 async function getDeepseekPlatformData(store, config) {
   if (config.providers.deepseekPlatform?.enabled === false) return null;
-  const token = await store.getSecret('DEEPSEEK_PLATFORM_TOKEN');
-  if (!token) return null;
-  try {
-    return await fetchDeepSeekPlatform({ token });
-  } catch {
-    return null;
+  let pending = deepseekReads.get(store);
+  if (!pending) {
+    pending = queryDeepseekAccounts(store).finally(() => {
+      if (deepseekReads.get(store) === pending) deepseekReads.delete(store);
+    });
+    deepseekReads.set(store, pending);
   }
+  return pending;
+}
+
+// 所有写入沿用主归档的串行队列。第二份文件只存本账户的按日汇总，两份在内存中按日合并。
+async function syncSecondDeepseek(store, platform) {
+  const file = deepseekSecondPath(store.dataDir);
+  const rows = platform?.secondRows || [];
+  const update = async () => {
+    const { history, warning: issue } = await readHistoryFile(file);
+    const warning = issue ? { code: issue.code, message: '账户 2 的历史存档异常，请检查本机备份。' } : null;
+    const active = Boolean(platform && platform.accounts[1].status !== 'unconfigured');
+    if (!active && !warning && !Object.keys(history.days).length) return null;
+    if (rows.length) {
+      const next = { ...history, days: { ...history.days } };
+      const change = mergeSeriesIntoHistory(next, rows);
+      if (change.addedDays || change.updatedDays) {
+        try {
+          await writeHistoryFile(file, next);
+          invalidateDailyCache(store);
+          invalidateUsageCache(store);
+          return { history: next, warning };
+        } catch {
+          return { history, warning: { code: 'history-write-failed', message: '账户 2 用量未能写入存档，仍显示已保存的累计。' } };
+        }
+      }
+    }
+    return { history, warning };
+  };
+  try {
+    return await (rows.length ? withFileLock(file, update) : update());
+  } catch {
+    // 文件不可读或锁冲突时不能把账户 2 的用量视为零，也不能回退到混合日志。
+    return { history: { days: {} }, warning: { code: 'secondary-unavailable', message: '账户 2 存档暂时不可用，当前合计可能不完整，请刷新重试。' } };
+  }
+}
+
+function includeSecondDeepseek(history, second) {
+  if (!second) return history;
+  const view = { ...history, days: { ...history.days } };
+  for (const { date, deepseekSecondTokens, deepseekSecondCostCny, deepseekSecondRequests } of Object.values(second.history.days)) {
+    view.days[date] = { ...view.days[date], date, deepseekSecondTokens, deepseekSecondCostCny, deepseekSecondRequests };
+  }
+  return view;
 }
 
 /**
@@ -487,7 +603,7 @@ async function rebuildDailyReport(store, cache, now, config, claw) {
     opencodeProviders: ((config.providers.opencodeGo && config.providers.opencodeGo.subscriptions) || [])
       .map((sub) => sub.provider)
       .filter(Boolean),
-    deepseekDaily: platform && Array.isArray(platform.daily) ? platform.daily : null,
+    deepseekDaily: platform?.accounts[0].provider?.daily ?? null,
     antigravityEnabled: (config.providers.antigravity || {}).enabled === true,
     geminiWebEnabled: (config.providers.geminiWeb || {}).enabled === true,
     dataDir: store.dataDir,
@@ -500,8 +616,21 @@ async function rebuildDailyReport(store, cache, now, config, claw) {
   // P1-06：读存档改用 F4 的 readHistory —— 损坏时先备份 .corrupt-<ts>.json 再重建，接口不 500。
   const history = await lockDailyHistory(store, async () => {
     const loaded = await readHistory(store);
-    dailyWarning = loaded.warning || null;
-    const merged = mergeSeriesIntoHistory(loaded.history, collected.series);
+    const second = await syncSecondDeepseek(store, platform);
+    dailyWarning = loaded.warning || second?.warning || null;
+    if (second?.warning) writeFailed = true;
+    // 本机会话没有平台账户标识。双账户模式下只合并分账明细，避免把混合估算再次记到原账户。
+    let rows = collected.series;
+    if (second) {
+      for (const day of rows) {
+        delete day.deepseekTokens;
+        delete day.deepseekCostCny;
+      }
+      collected.deepseekSource = 'accounts';
+    }
+    // 保留平台逐日原始精度和请求数，只有展示层按币种取舍小数。
+    if (platform?.rows.length) rows = rows.concat(platform.rows);
+    const merged = mergeSeriesIntoHistory(loaded.history, rows);
     try {
       // P1-06：原子写（tmp + rename），失败抛 HISTORY_WRITE_FAILED；归档轮失败只降级为 warning。
       await writeHistory(store, loaded.history);
@@ -516,7 +645,7 @@ async function rebuildDailyReport(store, cache, now, config, claw) {
         };
       }
     }
-    return loaded.history;
+    return includeSecondDeepseek(loaded.history, second);
   });
   // C3：/api/daily 根 codexAccounts 需要 {id,name,planName}，供热力图 tooltip 把 codexByAccount 还原成账号名。
   // 计划名只能从 codex-history.json 的历史快照里拿（官方 profiles/me 不返回 plan_type）。
@@ -615,6 +744,7 @@ async function getDailyReport(store, force = false, days = 371) {
     series,
     totals,
     deepseekSource: codexMeta.deepseekSource || 'local',
+    deepseekAccounts: deepseekSlots(store).map(({ id, name }) => ({ id, name })),
     history: historyRange(history),
     // 契约：codexAccounts = [{id,name,planName}]（tooltip 分账号）；数量另给 codexAccountCount，避免调用方拿数组当数字。
     codexAccounts: codexAccountList,
@@ -677,7 +807,7 @@ async function refreshUsageReport(store, cache, config, claw, force) {
     readByomBindings(store.dataDir)
   ]);
   const [{ deepseekArchive, antigravityArchive, geminiWebArchive, days }, lifetime, daily] = await Promise.all([
-    syncUsageArchive(store, deepseekOfficial?.daily, antigravity?.daily, geminiWeb?.daily),
+    syncUsageArchive(store, deepseekOfficial, antigravity?.daily, geminiWeb?.daily),
     readCodexLifetime(store),
     readCodexDailySnapshots(store)
   ]);
@@ -815,11 +945,31 @@ function lockDailyHistory(store, task) {
   return withHistoryFileLock(historyFilePath(store.dataDir), task);
 }
 
-function summarizeDeepseekArchive(history) {
+function summarizeDeepseekArchive(primary, platform, secondArchive, slots) {
+  const history = includeSecondDeepseek(primary, secondArchive);
   const summary = { tokens: 0, days: 0, firstDate: null, lastDate: null };
+  if (secondArchive) {
+    if (secondArchive.warning) summary.warning = secondArchive.warning.message;
+    summary.accounts = slots.map(({ id, name }, index) => {
+      const account = platform?.accounts[index];
+      return { id, name, status: account?.status || 'unconfigured', tokens: 0, costCny: null, requests: null,
+        tokens30d: account?.provider?.tokens30d ?? null };
+    });
+  }
   for (const [date, day] of Object.entries(history.days)) {
-    if (!day.deepseekTokens) continue;
-    summary.tokens += day.deepseekTokens;
+    const first = day.deepseekTokens || 0;
+    const second = day.deepseekSecondTokens || 0;
+    if (summary.accounts) {
+      const [original, extra] = summary.accounts;
+      original.tokens += first;
+      extra.tokens += second;
+      if (day.deepseekCostCny) original.costCny = (original.costCny || 0) + day.deepseekCostCny;
+      if (day.deepseekSecondCostCny) extra.costCny = (extra.costCny || 0) + day.deepseekSecondCostCny;
+      if (day.deepseekRequests) original.requests = (original.requests || 0) + day.deepseekRequests;
+      if (day.deepseekSecondRequests) extra.requests = (extra.requests || 0) + day.deepseekSecondRequests;
+    }
+    if (!first && !second) continue;
+    summary.tokens += first + second;
     summary.days += 1;
     if (!summary.firstDate || date < summary.firstDate) summary.firstDate = date;
     if (!summary.lastDate || date > summary.lastDate) summary.lastDate = date;
@@ -852,17 +1002,16 @@ function summarizeGeminiWebArchive(history) {
 }
 
 // 顶部接口也存入刚获得的逐日数据，首次启动无需等待热力图或定时任务。
-async function syncUsageArchive(store, daily = [], antigravityDaily = null, geminiWebDaily = null) {
+async function syncUsageArchive(store, platform, antigravityDaily = null, geminiWebDaily = null) {
   return lockDailyHistory(store, async () => {
     const { history } = await readHistory(store);
     // 同一份归档供 Codex 精确按账号补数、DeepSeek 滚动窗口累计、Antigravity 与 Gemini 网页端累计共用。
     const days = history.days;
-    const previous = summarizeDeepseekArchive(history);
+    const second = await syncSecondDeepseek(store, platform);
+    const previous = summarizeDeepseekArchive(history, platform, second, deepseekSlots(store));
     const prevAg = summarizeAntigravityArchive(history);
     const prevGw = summarizeGeminiWebArchive(history);
-    const rows = (Array.isArray(daily) ? daily : []).map(({ date, tokens, costCny }) => ({
-      date, deepseekTokens: tokens, deepseekCostCny: costCny
-    }));
+    const rows = [...(platform?.rows || [])];
     if (antigravityDaily instanceof Map) {
       for (const [date, tokens] of antigravityDaily.entries()) {
         if (date && Number(tokens) > 0) rows.push({ date, antigravityTokens: Number(tokens) });
@@ -889,7 +1038,7 @@ async function syncUsageArchive(store, daily = [], antigravityDaily = null, gemi
     }
     invalidateDailyCache(store);
     return {
-      deepseekArchive: summarizeDeepseekArchive(history),
+      deepseekArchive: summarizeDeepseekArchive(history, platform, second, deepseekSlots(store)),
       antigravityArchive: summarizeAntigravityArchive(history),
       geminiWebArchive: summarizeGeminiWebArchive(history),
       days
@@ -912,6 +1061,9 @@ export function verifyImportedHistory(stored, rows, channel) {
     const actualTokens = Number(day[conf.tokensField] || 0);
     if (expectedTokens > 0 && actualTokens < expectedTokens) {
       throw new HttpError(500, `导入校验失败：${row.date} 的用量未按预期写入`);
+    }
+    if (conf.requestsField && (day[conf.requestsField] || 0) < row[conf.requestsField]) {
+      throw new HttpError(500, `导入校验失败：${row.date} 的请求数未按预期写入`);
     }
     if (conf.costField && row[conf.costField] !== undefined) {
       const expectedCost = Number(row[conf.costField]);
@@ -1155,6 +1307,8 @@ async function themeResponse(store, mod = null, { systemDark = false } = {}) {
 
 async function configForClient(store) {
   const [sanitized, config] = await Promise.all([store.sanitize(), store.load()]);
+  sanitized.providers.deepseekPlatform.accounts = await Promise.all(deepseekSlots(store).map(async ({ id, name, ref }) =>
+    ({ id, name, hasToken: Boolean(await store.getSecret(ref)), fromEnv: store.hasEnvSecret(ref) })));
   const enabled = config.providers.codex.enabled !== false;
   const live = enabled ? liveCodexAccount(config) : null;
   const archived = archivedCodexAccounts(config);
@@ -1596,15 +1750,28 @@ export async function buildSnapshot(store, { force = false, onGeminiWebQuota = n
   }
 
   if ((config.providers.deepseekPlatform || {}).enabled !== false) {
-    jobs.push({
-      key: 'deepseek-platform',
-      meta: { id: 'deepseek-platform', name: 'DeepSeek 平台', kind: 'deepseek-platform', windows: [] },
-      run: async () => {
-        const token = await store.getSecret('DEEPSEEK_PLATFORM_TOKEN');
-        if (!token) throw new UnconfiguredError('未配置 DeepSeek 平台登录态（userToken）');
-        return fetchDeepSeekPlatform({ token });
-      }
-    });
+    const multiple = Boolean(await store.getSecret(DEEPSEEK_ACCOUNTS[1].ref)) ||
+      await fs.access(deepseekSecondPath(store.dataDir)).then(() => true, () => false);
+    let reading;
+    for (const [index, account] of deepseekSlots(store).entries()) {
+      if (index === 1 && !multiple) continue;
+      const meta = { id: account.providerId, accountId: account.id, kind: 'deepseek-platform',
+        name: multiple ? 'DeepSeek · ' + account.name : 'DeepSeek 平台', accountName: multiple ? account.name : null };
+      jobs.push({
+        key: account.providerId,
+        meta: { ...meta, windows: [] },
+        run: async () => {
+          reading ??= getDeepseekPlatformData(store, config);
+          const result = (await reading)?.accounts[index];
+          if (!result || result.status === 'unconfigured') throw new UnconfiguredError(
+            index === 1 ? '仅显示本机记录，填入平台登录态后自动同步。' : '未配置 DeepSeek 平台登录态（userToken）');
+          if (result.status === 'duplicate') throw new UnconfiguredError('与原账户重复，已暂停同步。请更新账户 2 的登录态。');
+          if (result.status === 'mismatch') throw new UnconfiguredError(result.error);
+          if (!result.provider) throw new HttpError(502, result.error);
+          return { ...result.provider, ...meta };
+        }
+      });
+    }
   }
 
   if ((config.providers.antigravity || {}).enabled === true) {
@@ -1759,6 +1926,7 @@ export async function createApp({
   enableAutoCdp = env.QUOTA_BOARD_DISABLE_ARCHIVER !== '1' && env.QUOTA_BOARD_DISABLE_CDP_AUTO !== '1'
 } = {}) {
   const store = createStore(dataDir);
+  let updatingDeepseek = false;
   const goOfficialEstimates = createGoOfficialEstimateReader({ dataDir: store.dataDir });
   const geminiCdpInFlight = new Map();
   const cdpAutoCooldown = new Map();
@@ -1809,6 +1977,7 @@ export async function createApp({
     }
   }
   await store.init();
+  await loadDeepseekSettings(store);
   const initialConfig = await store.load();
   const port = Number(env.PORT || initialConfig.port || 8799);
   // P2：可选写令牌；为空时保持原行为（本机无认证）。
@@ -2079,9 +2248,9 @@ export async function createApp({
         // P2：同一时刻只重建一次快照，其余请求 await 同一个 Promise（16 路并发上游只打 1 次）。
         let inflight = quotaRefreshes.get(store);
         if (!inflight) {
-          inflight = buildSnapshot(store, { force, onGeminiWebQuota: maybeAutoRefreshGeminiOfficial }).finally(() =>
-            quotaRefreshes.delete(store)
-          );
+          inflight = buildSnapshot(store, { force, onGeminiWebQuota: maybeAutoRefreshGeminiOfficial }).finally(() => {
+            if (quotaRefreshes.get(store) === inflight) quotaRefreshes.delete(store);
+          });
           quotaRefreshes.set(store, inflight);
         }
         return jsonResponse(res, 200, await inflight);
@@ -2178,7 +2347,7 @@ export async function createApp({
         // 手工导入历史用量：CSV/JSON → 并入 daily-history.json（取较大值，不覆盖更大的历史）
         const body = await readBody(req, { maxBytes: 2 * 1024 * 1024 });
         const channel = String(body.channel || '');
-        if (!IMPORT_CHANNELS[channel]) {
+        if (!Object.hasOwn(IMPORT_CHANNELS, channel)) {
           throw new HttpError(400, '请选择渠道：' + Object.keys(IMPORT_CHANNELS).join(' / '));
         }
         const { rows, errors } = parseImportData(channel, body.data);
@@ -2187,11 +2356,13 @@ export async function createApp({
         }
         // P1-03/P1-06：整段「读（损坏先备份重建）→ .bak → 合并 → 原子写 → 写后校验」持有同一把历史锁。
         const result = await lockDailyHistory(store, async () => {
-          const loaded = await readHistory(store);
+          const deepseekSecond = channel === 'deepseekSecond';
+          const file = deepseekSecond ? deepseekSecondPath(store.dataDir) : historyFilePath(store.dataDir);
+          const loaded = await readHistoryFile(file);
           // 导入前备份，误导入可恢复（保留原有 .bak 语义）
           try {
             await fs.writeFile(
-              path.join(store.dataDir, 'daily-history.json.bak'),
+              file + '.bak',
               `${JSON.stringify(loaded.history, null, 2)}\n`,
               'utf8'
             );
@@ -2199,10 +2370,11 @@ export async function createApp({
             /* 备份失败不阻断导入，但写失败仍会抛错 */
           }
           // 已在锁内：importDays 传 lock:false，避免同一文件路径自锁（P1-03）。
-          const imported = await importDays(store, rows, { lock: false });
+          const imported = await importDays(store, rows, { lock: false, deepseekSecond });
           // 写后校验：从磁盘重新读，确认每个导入日期真的落盘（P1-03/P1-07）。
-          const stored = (await readHistory(store)).history;
+          const stored = (await readHistoryFile(file)).history;
           verifyImportedHistory(stored, rows, channel);
+          if (deepseekSecond) invalidateSnapshot(store);
           invalidateDailyCache(store);
           invalidateUsageCache(store);
           return { imported, warning: imported.warning || loaded.warning || null };
@@ -2383,19 +2555,59 @@ export async function createApp({
         return jsonResponse(res, 200, { ok: true });
       }
 
-      if (pathname === '/api/deepseek-platform-token' && req.method === 'PUT') {
-        const body = await readBody(req);
-        const token = stringField(body.token, 2000);
-        if (!token) throw new HttpError(400, '请填写平台 userToken');
-        await store.setSecret('DEEPSEEK_PLATFORM_TOKEN', token);
-        invalidateAllCaches(store);
-        return jsonResponse(res, 200, { ok: true });
-      }
-
-      if (pathname === '/api/deepseek-platform-token' && req.method === 'DELETE') {
-        await store.setSecret('DEEPSEEK_PLATFORM_TOKEN', null);
-        invalidateAllCaches(store);
-        return jsonResponse(res, 200, { ok: true });
+      const dsRoute = pathname.match(/^\/api\/deepseek-platform-token(?:\/(primary|secondary))?$/);
+      if (dsRoute && (req.method === 'PUT' || req.method === 'DELETE')) {
+        const id = dsRoute[1] || 'primary';
+        const slot = DEEPSEEK_ACCOUNTS.find((item) => item.id === id);
+        if (store.hasEnvSecret(slot.ref)) throw new HttpError(409, '此账户由环境变量配置，请先移除环境变量。');
+        const body = req.method === 'PUT' ? await readBody(req) : null;
+        if (updatingDeepseek) throw new HttpError(409, '正在更新 DeepSeek 账户，请稍后重试。');
+        updatingDeepseek = true;
+        try {
+          let token = null;
+          let checked = null;
+          if (req.method === 'PUT') {
+            token = typeof body.token === 'string' ? body.token.trim() : '';
+            if (!token || token.length > 2000 || /\s/.test(token) || /^sk-/i.test(token)) {
+              throw new HttpError(400, '请填写平台 userToken，API Key 只能查询余额。');
+            }
+            const other = DEEPSEEK_ACCOUNTS.find((item) => item.id !== id);
+            const otherToken = await store.getSecret(other.ref);
+            if (otherToken === token) throw new HttpError(409, '两个账户不能使用同一登录态。');
+            // 旧版单账户接口仍允许离线配置。新面板验证后再覆盖，失败保留原登录态。
+            if (dsRoute[1] || otherToken) {
+              const config = await store.load();
+              if (config.providers.deepseekPlatform?.enabled === false) throw new HttpError(409, 'DeepSeek 平台已关闭。');
+              checked = await queryDeepseekAccounts(store, { id, token });
+              if (checked.accounts[1].status === 'duplicate') throw new HttpError(409, '两个登录态对应同一平台账户，请切换账户后重试。');
+              const current = checked.accounts.find((item) => item.id === id);
+              if (current.status === 'mismatch') throw new HttpError(409, current.error);
+              if (!Number.isSafeInteger(current.provider?.tokens30d)) {
+                throw new HttpError(422, '未能读取该账户的 API 用量。请检查登录态和网络后重试，原设置已保留。');
+              }
+            }
+          }
+          await store.setSecret(slot.ref, token);
+          deepseekReads.delete(store);
+          // 断开旧请求的缓存引用，防止清除登录态后又显示上次的余额。
+          const lastGood = new Map(caches.get(store)?.lastGood);
+          lastGood.delete(slot.providerId);
+          caches.set(store, { lastGood, snapshot: null, failures: new Map() });
+          quotaRefreshes.delete(store);
+          invalidateAllCaches(store);
+          let warning = null;
+          if (checked) {
+            try {
+              const { deepseekArchive } = await syncUsageArchive(store, checked);
+              warning = deepseekArchive.warning || null;
+            } catch {
+              warning = '登录态已保存，写入用量记录失败，请刷新重试。';
+            }
+          }
+          return jsonResponse(res, 200, { ok: true, accountId: id, warning });
+        } finally {
+          updatingDeepseek = false;
+        }
       }
 
       if (pathname === '/api/antigravity' && req.method === 'PUT') {
@@ -2743,7 +2955,7 @@ export async function createApp({
         if (!result.duplicate && result.day.tokens > 0) {
           const aggregated = await collectGeminiWebUsage(store.dataDir, current.providers.geminiWeb);
           const dayTotal = aggregated.daily.get(result.date) || result.day.tokens;
-          await syncUsageArchive(store, [], null, new Map([[result.date, dayTotal]]));
+          await syncUsageArchive(store, null, null, new Map([[result.date, dayTotal]]));
         }
         invalidateAllCaches(store);
         return jsonResponse(res, 200, {
